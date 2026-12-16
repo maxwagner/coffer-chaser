@@ -1,4 +1,4 @@
-// State-model move generation + re-baselining solver (SPEC §6, §7.1 knapsack,
+// State-model move generation + re-baselining solvers (SPEC §6, §7.1 ranking points,
 // §7.2 threshold). Pricing each move from the FIXED current loadout is correct in
 // isolation but double-counts when moves are COMBINED in a bundle (e.g. a base swap
 // restores the old prefix, then a separate enchant upgrade re-buys the prefix, you
@@ -22,7 +22,7 @@
 
 import { score } from "./score.js";
 import { statDelta, itemFamily, itemSystem, tuningKey, moveVetoed } from "./utils.js";
-import { setBonusDelta, ringSetDelta } from "./setbonuses.js";
+import { setBonusDelta, setBonusTotals, ringSetDelta, ringSetStats } from "./setbonuses.js";
 import { enchantCost, enhanceStepCost, reEnhanceCost } from "./cost.js";
 import {
   ACCESSORY_SLOT_IDS, ENHANCEABLE_SLOT_IDS, SPECIAL_SLOT_IDS, COMPLETE_VARIANT_RE,
@@ -426,8 +426,9 @@ export function initStates(loadout, { bySlot, enchants }) {
   return states;
 }
 
-// All positive-gain moves available from ONE slot's current state.
-export function slotMoves(state, ctx) {
+// Moves from one slot's current state. Finished builds can include a move that
+// loses points on its own, such as equipping a bare base before enhancing it.
+export function slotMoves(state, ctx, { type, maximizePoints = false, bareSwap = false } = {}) {
   const { enchants, prices, cost, accessories, bySlot, opts } = ctx;
   const slot = state.slot;
   const moves = [];
@@ -437,7 +438,7 @@ export function slotMoves(state, ctx) {
   // base-gear preset's empty artifact/rhod, or a slot cleared to "(none)") has nothing to
   // enchant, so skip enchant generation for it entirely (SPEC §9.1). A slot with a base but
   // a bare AFFIX (no scroll) is still enchantable, that's the acquire path.
-  for (const affix of AFFIXES) {
+  for (const affix of !type || type === "enchantSwap" ? AFFIXES : []) {
     if (!state.base) break;
     const cur = state[affix];                       // { scroll, restored } | null
     const curScroll = cur?.scroll || null;
@@ -457,7 +458,7 @@ export function slotMoves(state, ctx) {
       if (cand.scroll === curScroll) continue;      // already on → no-op
       if (lockFamily && cand.family !== lockFamily) continue; // off-effect → skip
       const statDiff = statDelta(cand.stats, oldStats);
-      if (!improvesAnyStat(statDiff)) continue;     // helps no stat → skip (tradeoffs kept)
+      if (!maximizePoints && !improvesAnyStat(statDiff)) continue;
       const ec = enchantCost(cand, prices, opts);
       if (!ec) continue;
       // Inventory: only the deterministic single-scroll buy is netted (owning a scroll →
@@ -497,13 +498,14 @@ export function slotMoves(state, ctx) {
   // base swaps (accessory + special)
   const isSpecial = SPECIAL_SLOT_IDS.includes(slot);
   const isAccessory = ACCESSORY_SLOT_IDS.includes(slot);
-  if (state.base && (isSpecial || isAccessory)) {
+  if ((!type || type === "baseSwap") && state.base && (isSpecial || isAccessory)) {
     const cands = bySlot[slot] || [];
     const fam = isSpecial ? itemFamily(state.base.name) : null;
     const curLevel = state.enhance?.level || 0;
     const curBracket = state.enhance?.bracket ?? null;
     const oldEnh = enhanceStatsAt(accessories, curBracket, curLevel);
-    const enhanceableSlot = ENHANCEABLE_SLOT_IDS.includes(slot) && curLevel > 0;
+    const enhanceable = ENHANCEABLE_SLOT_IDS.includes(slot);
+    const restoreEnhance = enhanceable && curLevel > 0 && !bareSwap;
 
     // restore cost for the affixes currently on the slot (re-bought on the new base). The move
     // carries the per-affix priced list; the UI applies any EPHEMERAL "ignore / change scroll"
@@ -533,7 +535,7 @@ export function slotMoves(state, ctx) {
       // re-enhance the bare new base only far enough to RECOVER the def pen we had
       // (a higher bracket reaches it below +20 → cheaper than matching the +level)
       let reEnh = 0, newEnh = { att: 0, defPen: 0 }, reEnhLevel = 0;
-      if (enhanceableSlot) {
+      if (restoreEnhance) {
         reEnhLevel = matchDefPenLevel(accessories, item.level, oldEnh.defPen);
         if (reEnhLevel == null) continue;
         reEnh = reEnhanceCost(accessories, item.level, 0, reEnhLevel, prices, opts?.basis, ctx.freeItems);
@@ -549,7 +551,7 @@ export function slotMoves(state, ctx) {
         ? ringSetDelta(ctx.setBonuses, ctx.rings || {}, slot, { name: item.name, level: item.level })
         : {};
       const statDiff = mergeStats(statDelta(newTotal, oldTotal), ringDelta); // affixes restored → cancel
-      if (!improvesAnyStat(statDiff)) continue;
+      if (!maximizePoints && !improvesAnyStat(statDiff)) continue;
 
       // Inventory nets the new base's own BOM (owning part of the craft → cheaper).
       const nb = netBuy(ctx, item.name, 1, baseCost);
@@ -560,8 +562,8 @@ export function slotMoves(state, ctx) {
         setDelta: ringDelta, // ring set-bonus change folded into this swap (for the UI detail)
         reEnchant, reEnchantItems, reEnhance: reEnh,
         inventoryCredit: nb.credit, inventoryUsed: nb.used,
-        toLevel: enhanceableSlot ? reEnhLevel : null,
-        apply: { kind: "base", item, level: enhanceableSlot ? reEnhLevel : (ENHANCEABLE_SLOT_IDS.includes(slot) ? 0 : null) },
+        toLevel: enhanceable && (restoreEnhance || bareSwap) ? reEnhLevel : null,
+        apply: { kind: "base", item, level: enhanceable ? reEnhLevel : null },
       }));
     }
   }
@@ -573,7 +575,7 @@ export function slotMoves(state, ctx) {
   // Nothing to re-enchant and no prior enhance level, so it's a bare buy/craft at +0. Special slots
   // normally family-lock to the equipped item; with nothing equipped there's no family to lock, so
   // every family's candidates are offered (strictly dominated ones pruned so the list isn't flooded).
-  if (!state.base && (isSpecial || isAccessory)) {
+  if ((!type || type === "baseSwap") && !state.base && (isSpecial || isAccessory)) {
     const cands = bySlot[slot] || [];
     const enhanceable = ENHANCEABLE_SLOT_IDS.includes(slot);
     const acq = [];
@@ -586,13 +588,13 @@ export function slotMoves(state, ctx) {
         ? ringSetDelta(ctx.setBonuses, ctx.rings || {}, slot, { name: item.name, level: item.level })
         : {};
       const statDiff = mergeStats(item.stats, ringDelta); // vs an empty slot → the item's own stats
-      if (!improvesAnyStat(statDiff)) continue;
+      if (!maximizePoints && !improvesAnyStat(statDiff)) continue;
       const nb = netBuy(ctx, item.name, 1, baseCost);
       acq.push({ item, statDiff, ringDelta, goldCost: nb.gold, pointGain: score(item.stats) + score(ringDelta), nb });
     }
     // Prune strictly dominated acquisitions (another candidate costs ≤ and gains ≥, strictly better
     // on one axis) so an empty slot doesn't flood the ranked list with every inferior variant.
-    const survivors = acq.filter((r) => !acq.some((o) => o !== r &&
+    const survivors = maximizePoints ? acq : acq.filter((r) => !acq.some((o) => o !== r &&
       o.pointGain >= r.pointGain && o.goldCost <= r.goldCost &&
       (o.pointGain > r.pointGain || o.goldCost < r.goldCost)));
     for (const { item, statDiff, ringDelta, goldCost, pointGain, nb } of survivors) {
@@ -616,7 +618,7 @@ export function slotMoves(state, ctx) {
   // tiers above it. Judging that first step alone (poor gold/pt) would make the ranked view
   // and the greedy solver skip it and never reach the good tiers; a move straight to the
   // deeper target prices the whole path so the climb is judged as one decision.
-  if (TIER_SLOT_IDS.includes(slot) && state.base && ctx.tierChain && ctx.craftCost) {
+  if ((!type || type === "tierStep") && TIER_SLOT_IDS.includes(slot) && state.base && ctx.tierChain && ctx.craftCost) {
     const first = ctx.tierChain.get(state.base.name);
     if (first) {
       // Tuning headroom of the CURRENT base, a tier target that raises a stat's cap
@@ -740,7 +742,7 @@ export function slotMoves(state, ctx) {
         const newCaps = tuningCaps(up.item.name, ctx);
         const enables = {};
         for (const k in newCaps) { const d = newCaps[k] - (curCaps[k] || 0); if (d > 0) enables[k] = d; }
-        if (!improvesAnyStat(statDiff) && !Object.keys(enables).length) continue;
+        if (!maximizePoints && !improvesAnyStat(statDiff) && !Object.keys(enables).length) continue;
         moves.push(mk(slot, "tierStep", {
           from: state.base.name, to: up.item.name, steps,
           goldCost,
@@ -784,7 +786,7 @@ export function slotMoves(state, ctx) {
   }
 
   // enhance one level (current → +1)
-  if (ENHANCEABLE_SLOT_IDS.includes(slot) && state.base && state.enhance) {
+  if ((!type || type === "enhanceStep") && ENHANCEABLE_SLOT_IDS.includes(slot) && state.base && state.enhance) {
     const { level, bracket } = state.enhance;
     if (level != null && level < 20 && bracket != null) {
       const table = accessories?.brackets?.[bracket];
@@ -792,7 +794,7 @@ export function slotMoves(state, ctx) {
       const prev = level === 0 ? { att: 0, defPen: 0 } : table?.find((e) => e.level === level);
       if (next && prev) {
         const pointGain = score({ att: next.att - prev.att, defPen: next.defPen - prev.defPen });
-        const ec = pointGain > 0 ? enhanceStepCost(next, accessories.pity?.[level + 1] || [], prices, opts?.basis, ctx.freeItems) : null;
+        const ec = maximizePoints || pointGain > 0 ? enhanceStepCost(next, accessories.pity?.[level + 1] || [], prices, opts?.basis, ctx.freeItems) : null;
         if (ec) {
           // Credit owned enhancement materials against the EXPECTED consumption (per-attempt
           // qty × expected attempts). Same inventory netting every other move kind gets, so
@@ -812,7 +814,7 @@ export function slotMoves(state, ctx) {
     }
   }
 
-  moves.push(...tuneMoves(state, ctx));
+  if (!type || type === "tuneStep") moves.push(...tuneMoves(state, ctx));
 
   // Veto filter (SPEC §7.4): drop user-vetoed moves at the single move-gen source, so
   // they vanish app-wide, the ranked list, the stat-target views, the Target solver
@@ -1404,42 +1406,132 @@ export function solveThreshold(needs, loadout, ctx, solverOpts = {}) {
   return best;
 }
 
-// Budget knapsack (SPEC §7.1): maximize total ranking POINTS under a gold budget, with
-// NO stat goal. Repeatedly take the available move with the best gold-per-point that still
-// fits the remaining budget, RE-BASELINE its slot, and repeat, so a slot can chain (swap a
-// base, then enchant/enhance it). Only genuine point gains are eligible (a net-loss move can
-// never help maximize points, so the lossy toggle is a no-op here, exactly like the points
-// Upgrades view). Caps ≤1 base swap per slot (re-buying a base is pure waste). The bundle is
-// consolidated like the threshold solver. Returns { chosen, gained, spent, budgetLimited }.
-export function solveBudget(budget, loadout, ctx) {
-  const initial = initStates(loadout, ctx);
-  const states = { ...initial };
-  const chosen = [];
-  const baseSwapped = new Set();
-  let spent = 0, budgetLimited = false;
-  const CAP = 500;
-  const mc = makeMoveCache(states, ctx); // live set-bonus comp/rings tracked inside (§13.2)
-  while (chosen.length < CAP) {
-    let best = null, blocked = false;
-    for (const slot in states) {
-      for (const m of mc.movesFor(slot)) {
-        if (m.pointGain <= 0) continue;                                   // points goal → gains only
-        if (m.type === "baseSwap" && baseSwapped.has(m.slot)) continue;   // ≤1 base swap per slot
-        if (m.goldCost > budget - spent) { blocked = true; continue; }    // wouldn't fit budget
-        if (!best || m.goldPerPoint < best.goldPerPoint) best = m;
-      }
-    }
-    if (!best) { budgetLimited = blocked; break; }
-    chosen.push(best);
-    spent += best.goldCost;
-    if (best.type === "baseSwap") baseSwapped.add(best.slot);
-    states[best.slot] = applyMove(states[best.slot], best);
-    mc.picked(best.slot);
+// Compare finished configurations by points, then by estimated gold.
+const betterPoints = (candidate, best) => !best || candidate.points > best.points
+  || (candidate.points === best.points && candidate.gold < best.gold);
+
+function pointsBundle(moves) {
+  return { moves, points: moves.reduce((sum, move) => sum + move.pointGain, 0), gold: bundleGold(moves) };
+}
+
+// Tune moves can cover overlapping caps. Compare the distinct reachable tuning
+// states so the same finished stats can take the least expensive sequence.
+function bestPointTuning(state, ctx, memo) {
+  const key = JSON.stringify([tuningKey(state.base?.name), Object.entries(state.tuning).sort()]);
+  if (memo.has(key)) return memo.get(key);
+  let best = pointsBundle([]);
+  for (const move of slotMoves(state, ctx, { type: "tuneStep" })) {
+    const rest = bestPointTuning(applyMove(state, move), ctx, memo);
+    const candidate = { moves: [move, ...rest.moves], points: move.pointGain + rest.points, gold: move.goldCost + rest.gold };
+    if (betterPoints(candidate, best)) best = candidate;
   }
-  const finalChosen = consolidateBundle(chosen, initial, ctx);
-  const gained = {};
-  for (const m of finalChosen) for (const s in (m.statDiff || {})) gained[s] = (gained[s] || 0) + m.statDiff[s];
-  return { chosen: finalChosen, gained, spent: bundleGold(finalChosen), budgetLimited };
+  memo.set(key, best);
+  return best;
+}
+
+function finishForPoints(initial, baseMove, ctx, tuningMemo) {
+  let state = baseMove ? applyMove(initial, baseMove) : initial;
+  const moves = baseMove ? [baseMove] : [];
+  const enchants = slotMoves(state, ctx, { type: "enchantSwap", maximizePoints: true });
+  for (const affix of AFFIXES) {
+    let best = { points: 0, gold: 0 };
+    for (const move of enchants) {
+      if (move.affix !== affix) continue;
+      const candidate = { move, points: move.pointGain, gold: move.goldCost };
+      if (betterPoints(candidate, best)) best = candidate;
+    }
+    if (best.move) moves.push(best.move);
+  }
+
+  const levels = [];
+  let bestEnhance = pointsBundle([]);
+  while (true) {
+    const [move] = slotMoves(state, ctx, { type: "enhanceStep", maximizePoints: true });
+    if (!move) break;
+    levels.push(move);
+    state = applyMove(state, move);
+    const candidate = pointsBundle([...levels]);
+    if (betterPoints(candidate, bestEnhance)) bestEnhance = candidate;
+  }
+  const tuning = bestPointTuning(state, ctx, tuningMemo);
+  return { ...pointsBundle([...moves, ...bestEnhance.moves, ...tuning.moves]), base: state.base };
+}
+
+// Equipment is independent except for gear-system counts and the two ring names.
+// Only the best finished option for a slot's system (or ring name) can win a set.
+function bestPointGroup(slots, options, bonus) {
+  const combination = {};
+  let best = null;
+  function visit(index, points, gold) {
+    if (index === slots.length) {
+      const candidate = { points: points + bonus(combination), gold };
+      if (betterPoints(candidate, best)) best = { ...candidate, options: { ...combination } };
+      return;
+    }
+    const slot = slots[index];
+    for (const option of options[slot]) {
+      combination[slot] = option;
+      visit(index + 1, points + option.points, gold + option.gold);
+    }
+  }
+  visit(0, 0, 0);
+  return best.options;
+}
+
+export function solveMaxPoints(loadout, ctx) {
+  const initial = initStates(loadout, ctx);
+  const local = { ...ctx, setBonuses: null };
+  const armorSlots = Object.keys(initial).filter((slot) => TIER_SLOT_IDS.includes(slot));
+  const options = {};
+  for (const [slot, state] of Object.entries(initial)) {
+    const armor = TIER_SLOT_IDS.includes(slot);
+    const type = armor ? "tierStep" : "baseSwap";
+    const bases = slotMoves(state, local, { type, maximizePoints: true, bareSwap: true });
+    const byGroup = new Map(), tuningMemo = new Map();
+    for (const base of [null, ...bases]) {
+      const option = finishForPoints(state, base, local, tuningMemo);
+      const group = armor ? itemSystem(option.base?.name)
+        : RING_SLOT_IDS.includes(slot) ? option.base?.name : null;
+      if (betterPoints(option, byGroup.get(group))) byGroup.set(group, option);
+    }
+    options[slot] = [...byGroup.values()];
+  }
+
+  const armor = bestPointGroup(armorSlots, options, (group) => {
+    const composition = Object.fromEntries(armorSlots.map((slot) => [slot, itemSystem(group[slot].base?.name)]));
+    return score(setBonusTotals(ctx.setBonuses, composition));
+  });
+  const ringSlots = RING_SLOT_IDS.filter((slot) => options[slot]);
+  const rings = bestPointGroup(ringSlots, options, (group) =>
+    score(ringSetStats(ctx.setBonuses, { ring1: group.ring1?.base, ring2: group.ring2?.base })));
+
+  const chosen = [], gained = {};
+  const composition = compositionOf(initial), equippedRings = ringsOf(initial);
+  for (const slot of Object.keys(initial)) {
+    const option = armor[slot] ?? rings[slot] ?? options[slot][0];
+    const moves = option.moves.map((move) => ({ ...move }));
+    const baseMove = moves.find((move) => move.type === "tierStep" || move.type === "baseSwap");
+    if (baseMove?.type === "baseSwap") baseMove.exactBase = true;
+    if (baseMove?.type === "tierStep") {
+      const system = itemSystem(option.base.name);
+      baseMove.setDelta = setBonusDelta(ctx.setBonuses, composition, slot, system);
+      composition[slot] = system;
+    } else if (baseMove && RING_SLOT_IDS.includes(slot)) {
+      baseMove.setDelta = ringSetDelta(ctx.setBonuses, equippedRings, slot, option.base);
+      equippedRings[slot] = option.base;
+    }
+    if (baseMove) {
+      baseMove.statDiff = mergeStats(baseMove.statDiff, baseMove.setDelta || {});
+      baseMove.pointGain = score(baseMove.statDiff);
+      baseMove.goldPerPoint = baseMove.pointGain > 0 ? baseMove.goldCost / baseMove.pointGain : Infinity;
+    }
+    attributeRestoreCredit(moves);
+    for (const move of moves) {
+      for (const [stat, amount] of Object.entries(move.statDiff)) gained[stat] = (gained[stat] || 0) + amount;
+      chosen.push(move);
+    }
+  }
+  return { chosen, gained, spent: bundleGold(chosen) };
 }
 
 // Rebuild each slot's chosen picks in canonical order (base swap → enchant → enhance)
@@ -1547,6 +1639,11 @@ function canonicalSlotMoves(init, fin, ctx) {
     }
   }
 
+  attributeRestoreCredit(out);
+  return out;
+}
+
+function attributeRestoreCredit(out) {
   // Re-attribute credit-backs so each row reads truthfully. A wipe tier jump / base
   // swap PRE-PAYS re-enchanting ALL current affixes (it can't know which the bundle
   // will replace); an affix later replaced here is credited that re-enchant back ON
@@ -1568,7 +1665,6 @@ function canonicalSlotMoves(init, fin, ctx) {
       baseMove.goldPerPoint = baseMove.pointGain > 0 ? baseMove.goldCost / baseMove.pointGain : Infinity;
     }
   }
-  return out;
 }
 
 // A positive-gain move that DESTROYS the slot's current enchants, so enchanting/

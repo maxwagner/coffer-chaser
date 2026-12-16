@@ -49,8 +49,7 @@ export const tierPath = (tierChain, from, to) => {
 };
 
 // Is `name` something you'd CRAFT rather than buy (recipe exists, not free, craft ≤ market)?
-// The single shared test, expandBOM's recursion, the Planner panel's expandability, the
-// affordability walk, and consume-on-complete all agree on when a shortfall means crafting.
+// This is the gross decision used by views that do not allocate owned stock.
 export const isCraftedMat = (ctx, n) => ctx.cost(n) !== 0 && !!ctx.recipes[n]
   && ctx.craftCost(n) != null && ctx.craftCost(n) <= (ctx.priceOf(n) ?? Infinity);
 
@@ -75,67 +74,28 @@ export const expandBOM = (ctx, toName, fromName) => {
   return { buys, fee };
 };
 
-// Inventory-netted RECIPE TREE (SPEC §5.2), the model behind every move-detail recipe view.
-// Walks the whole craft tree of `name` × `qty` top-down, in recipe order, against ONE owned
-// `pool` (MUTATED, clone it first), so every node carries its BATCH quantity (per-craft qty
-// × how many of the parent must actually be crafted), the stock it drew, and its netted line.
-// Buy-vs-craft is decided per node exactly like cost.netCost: owned units first, then the
-// shortfall is crafted when the inventory-aware craft total ≤ buying it. So for a crafted
-// node fee + Σ children.line == node.line, and Σ top-level lines + fee == what netCost
-// charges the move. Owning 50 Unstable Runes therefore zeroes the Unstable row AND cuts
-// every crafted ancestor's line by the same gold.
-//   opts.noExpand: names never expanded (owned tiers, ancestors: cycle guard).
-//   opts.omit: material names dropped from the tree entirely (the move's owned `from`
-//              tier: you hold it, it is neither bought nor charged).
-// Node: { name, qty, per, crafts, unit, gross, owned, need, line, buy, crafted, fee, children }
-//   qty = per × crafts (batch), owned = units the pool covered, need = qty − owned,
-//   crafted = the shortfall is crafted (children populated), line = netted gold.
-// Root: { name, qty, fee, gross, total, children } (the output itself is never netted:
-// the recipe view describes MAKING it).
+// The root is a forced craft. Each ingredient uses the same acquisition
+// calculation as the solver, drawing against the shared pool in recipe order.
 export const recipeTree = (ctx, name, qty, pool, { noExpand = new Set(), omit = new Set() } = {}) => {
-  const r = ctx.recipes[name];
-  if (!r) return null;
-  const visit = (n, per, crafts, anc, p) => {
-    const q = per * crafts;
-    const unit = ctx.cost(n);
-    const gross = unit == null ? null : unit * q;
-    const node = { name: n, qty: q, per, crafts, unit, gross, owned: 0, need: q, line: gross, buy: null, crafted: false, fee: 0, children: null };
-    const have = p[n] || 0, take = Math.min(have, q);
-    if (take > 0) { if (have - take > 0) p[n] = have - take; else delete p[n]; }
-    node.owned = take; node.need = q - take;
-    if (node.need <= 0 || unit === 0) { node.line = 0; return node; }
-    const market = ctx.priceOf(n);
-    node.buy = market != null ? market * node.need : null;
-    const rr = ctx.recipes[n];
-    if (rr && !anc.has(n) && !noExpand.has(n)) {
-      const cp = { ...p }, sub = new Set(anc); sub.add(n);
-      const kids = []; let total = (rr.fee || 0) * node.need, ok = true;
-      for (const { material, qty: mq } of rr.materials) {
-        const k = visit(material, mq, node.need, sub, cp);
-        kids.push(k);
-        if (k.line == null) ok = false; else total += k.line;
-      }
-      if (ok && (node.buy == null || total <= node.buy)) {
-        for (const k in p) delete p[k];
-        Object.assign(p, cp);
-        node.children = kids; node.line = total; node.crafted = true; node.fee = (rr.fee || 0) * node.need;
-        return node;
-      }
-    }
-    node.line = node.buy != null ? node.buy : (unit == null ? null : unit * node.need);
-    return node;
+  const recipe = ctx.recipes[name];
+  if (!recipe) return null;
+  const describe = (node) => {
+    const unit = ctx.cost(node.name);
+    return { ...node, unit, gross: unit == null ? null : unit * node.qty,
+      crafted: node.craftQty > 0, children: node.children?.map(describe) ?? null };
   };
-  const anc = new Set([name]);
+  const fee = (recipe.fee || 0) * qty;
+  const blocked = new Set([...noExpand, name]);
   const children = [];
-  let total = (r.fee || 0) * qty, gross = total, ok = true;
-  for (const { material, qty: mq } of r.materials) {
+  for (const { material, qty: per } of recipe.materials) {
     if (omit.has(material)) continue;
-    const k = visit(material, mq, qty, anc, pool);
-    children.push(k);
-    if (k.line == null || k.gross == null) ok = false;
-    else { total += k.line; gross += k.gross; }
+    const node = { name: material, qty: per * qty, per, crafts: qty };
+    node.line = ctx.netCost(material, node.qty, pool, null, node, blocked);
+    children.push(describe(node));
   }
-  return { name, qty, fee: (r.fee || 0) * qty, gross: ok ? gross : null, total: ok ? total : null, children };
+  const sum = (field) => children.some((node) => node[field] == null) ? null
+    : children.reduce((total, node) => total + node[field], fee);
+  return { name, qty, fee, gross: sum("gross"), total: sum("line"), children };
 };
 
 // Per-name quantity totals across a recipe tree. `all`: every node (a name used in two
@@ -147,11 +107,15 @@ export const recipeTreeTotals = (root) => {
   const all = {}, leaves = {};
   const walk = (n) => {
     all[n.name] = (all[n.name] || 0) + n.qty;
-    if (n.children) n.children.forEach(walk);
-    else {
-      const l = leaves[n.name] || (leaves[n.name] = { qty: 0, owned: 0 });
-      l.qty += n.qty; l.owned += n.owned;
+    const qty = n.qty - n.craftQty;
+    if (qty > 0) {
+      const leaf = leaves[n.name] ??= { qty: 0, owned: 0, gold: 0 };
+      leaf.qty += qty;
+      leaf.owned += n.owned;
+      const gold = n.children ? n.buyGold : n.line;
+      leaf.gold = leaf.gold == null || gold == null ? null : leaf.gold + gold;
     }
+    n.children?.forEach(walk);
   };
   (root?.children || []).forEach(walk);
   return { all, leaves };
@@ -221,21 +185,9 @@ export const moveBuysShallow = (ctx, m) => {
   return null;
 };
 
-// Draw `qty` of `name` from `stock` (MUTATED), returning the gold that covers the
-// shortfall. A crafted shortfall recurses into its recipe, owned sub-materials get
-// consumed instead of bought, so the shallow piles still credit leaf stock the way
-// the old fully-flattened piles did (netCost semantics, SPEC §5.2). Quantities can be
-// fractional (EV piles); callers round where the UI needs whole items.
-export function drawMaterial(ctx, stock, name, qty, depth = 0) {
-  const have = stock[name] || 0, take = Math.min(have, qty);
-  if (take > 0) stock[name] = have - take;
-  const short = qty - take;
-  if (short <= 0) return 0;
-  if (depth > 40 || !isCraftedMat(ctx, name)) return (ctx.cost(name) ?? 0) * short;
-  const r = ctx.recipes[name];
-  let gold = (r.fee || 0) * short;
-  for (const { material, qty: q } of r.materials) gold += drawMaterial(ctx, stock, material, q * short, depth + 1);
-  return gold;
+// Draw the materials and price their shortfall using the solver's acquisition rule.
+export function drawMaterial(ctx, stock, name, qty) {
+  return ctx.netCost(name, qty, stock);
 }
 
 // Step constructors / identity
@@ -290,7 +242,7 @@ export const moveStep = (path, id, toIndex) => {
 // future-versioned file can't smuggle junk into the store.
 const MOVE_FIELDS = {
   enchantSwap: ["affix", "scroll", "onItem"],
-  baseSwap: ["item", "toLevel"],
+  baseSwap: ["item", "toLevel", "exactBase"],
   tierStep: ["item"],
   enhanceStep: ["toLevel", "onItem"],
   tuneStep: ["stat", "capstone", "maxes", "partial", "onItem"],
@@ -423,7 +375,8 @@ export function moveToSteps(move, ctx, baseName = null) {
     case "enchantSwap":
       return [mkStep("enchantSwap", { affix: move.affix, scroll: move.to, ...onItem })];
     case "baseSwap":
-      return [mkStep("baseSwap", { item: move.to, ...(move.toLevel != null ? { toLevel: move.toLevel } : {}) })];
+      return [mkStep("baseSwap", { item: move.to, ...(move.toLevel != null ? { toLevel: move.toLevel } : {}),
+        ...(move.exactBase ? { exactBase: true } : {}) })];
     case "tuneStep":
       return [mkStep("tuneStep", { stat: move.stat, capstone: move.capstone || 0, maxes: move.apply.maxes, ...onItem })];
     default:
@@ -518,6 +471,7 @@ export function satisfiedOrBetter(state, step, ctx) {
       const cur = state.base?.name;
       if (!cur) return false;
       if (cur === step.item) return true;
+      if (step.type === "baseSwap" && step.exactBase === true) return false;
       if (tierPath(ctx.tierChain, step.item, cur).length > 0) return true; // current is upstream
       if (step.type === "baseSwap") {
         // Off-chain (accessories): a base scoring ≥ the target counts as "or better".
@@ -546,8 +500,8 @@ export function findLiveMove(state, step, lctx) {
     const pm = tunePartialMove(state, lctx, step.maxes[0].stat, step.maxes[0].amount);
     if (pm) return pm;
   }
-  for (const m of slotMoves(state, lctx)) {
-    if (m.type !== step.type || m.slot !== step.slot) continue;
+  for (const m of slotMoves(state, lctx, { type: step.type, maximizePoints: true, bareSwap: step.exactBase === true })) {
+    if (m.slot !== step.slot) continue;
     switch (step.type) {
       case "enchantSwap": if (m.affix === step.affix && m.to === step.scroll) return m; break;
       case "tierStep": case "baseSwap": if (m.to === step.item) return m; break;
@@ -1076,7 +1030,11 @@ export function projectAffordability(entries, inventory, gold, ctx) {
     // a crafted material's shortfall consumes owned sub-materials before buying (drawMaterial),
     // so leaf stock still counts even though the pile stays at the first level.
     let spend = unitGold(e.move, e.materials);
-    for (const [n, q] of Object.entries(e.materials || {})) spend += drawMaterial(ctx, stock, n, q);
+    for (const [n, q] of Object.entries(e.materials || {})) {
+      const cost = drawMaterial(ctx, stock, n, q);
+      if (cost == null) return null;
+      spend += cost;
+    }
     return spend <= goldLeft ? spend : null;
   };
   const budget = gold == null ? Infinity : gold;

@@ -1026,6 +1026,7 @@
     .scan-card .scan-mode-fixed { font-size: 12px; }
     .scan-card-raids .scan-charname { margin: 6px 0; }  /* the circuit row */
     .scan-card-raids .scan-field-lbl { width: 42px; }   /* short labels, no need for the wide gutter */
+    .scan-circuit-nav { display: inline-flex; flex: none; gap: 4px; }
     .scan-circuit-pos { font-size: 12px; }
     .scan-circuit-done { font-size: 12px; color: var(--good); }
     /* The run setup lives in this panel's header: the title, then the mode and core toggles for
@@ -1343,7 +1344,7 @@
     import { CHANGELOG, VERSION } from "./js/changelog.js";
     import { damageBreakdown, damageRating, dpsGain, statMarginals, DAMAGE_STAT_KEYS } from "./js/damage.js";
     import { makeCoster, enchantMethods, successRate, enchantCost, reEnhanceCost } from "./js/cost.js";
-    import { generateMoves, solveThreshold, solveBudget, isLossy, slotsWithBaseSwap, bestBaseSwapBySlot, bestEnchantBySlotAffix, buildTierChain } from "./js/solver.js";
+    import { generateMoves, solveThreshold, solveMaxPoints, isLossy, slotsWithBaseSwap, bestBaseSwapBySlot, bestEnchantBySlotAffix, buildTierChain } from "./js/solver.js";
     import { tierPath as tierPathPure, expandBOM as expandBOMPure, moveBuys as moveBuysPure,
       isCraftedMat, drawMaterial, recipeTree, recipeTreeTotals,
       reconcilePath, aggregateMaterials, deepMaterials, aggregateStatDiffs, projectAffordability, stepLabel as stepLabelPure,
@@ -2139,7 +2140,7 @@
     // draws), so two rows competing for one stock don't both go green.
     const subCraftButton = (node) => {
       const kids = node.children || [];
-      if (!kids.length || node.need <= 0) return `<span class="craft-sub-gap"></span>`;
+      if (!kids.length || node.craftQty <= 0) return `<span class="craft-sub-gap"></span>`;
       let crafts = Infinity, anyOwned = false, mats = [];
       for (const k of kids) {
         if (k.unit === 0) continue;                       // free: no stock needed
@@ -2147,14 +2148,14 @@
         if (k.owned > 0) anyOwned = true;
         mats.push([k.name, k.per]);
       }
-      if (crafts === Infinity) crafts = node.need;        // every material free
-      const k = Math.min(crafts, node.need);
-      const tone = k >= node.need ? "full" : anyOwned ? "some" : "none";
+      if (crafts === Infinity) crafts = node.craftQty;        // every material free
+      const k = Math.min(crafts, node.craftQty);
+      const tone = k >= node.craftQty ? "full" : anyOwned ? "some" : "none";
       const payload = { out: node.name, k, mats };
-      const title = k >= node.need
-        ? `Craft ${node.need}× ${node.name} from your inventory: subtracts ${mats.map(([n, q]) => `${q * k}× ${n}`).join(", ")}, adds ${k}× ${node.name}.`
+      const title = k >= node.craftQty
+        ? `Craft ${node.craftQty}× ${node.name} from your inventory: subtracts ${mats.map(([n, q]) => `${q * k}× ${n}`).join(", ")}, adds ${k}× ${node.name}.`
         : k > 0
-          ? `You hold enough for ${k} of the ${node.need}× ${node.name} needed. Craft ${k}: subtracts ${mats.map(([n, q]) => `${q * k}× ${n}`).join(", ")}, adds ${k}× ${node.name}.`
+          ? `You hold enough for ${k} of the ${node.craftQty}× ${node.name} needed. Craft ${k}: subtracts ${mats.map(([n, q]) => `${q * k}× ${n}`).join(", ")}, adds ${k}× ${node.name}.`
           : anyOwned ? `You hold some of the materials for ${node.name}, but not enough for one craft.`
           : `You hold none of the materials for ${node.name}.`;
       return `<button class="inv-btn craft-sub ${tone}" type="button" data-craftsub="${esc(JSON.stringify(payload))}" title="${esc(title)}"${k > 0 ? "" : " disabled"}>⚒</button>`;
@@ -2175,13 +2176,13 @@
       const crafted = node.crafted || !!node.grossTag;
       const tag = unit == null ? ` <span class="mtag">(unpriced)</span>`
         : unit === 0 ? ` <span class="mtag">(free)</span>`
-        : crafted ? ` <span class="mtag">(crafted)</span>` : "";
+        : crafted ? ` <span class="mtag">(${node.buyQty > 0 ? `craft ${node.craftQty}, buy ${node.buyQty}` : "crafted"})</span>` : "";
       const tot = o.all?.[material];
       const shared = tot != null && tot > qty
         ? ` <span class="mtag mshared" data-tip="${esc(`${qty} here, ${tot} across this whole recipe (also used in another branch). Stock is credited top to bottom, so check the total, not this row alone.`)}">· ${tot} total</span>` : "";
       const tip = priceTip(material);
       const ownTip = owned > 0
-        ? ` data-tip="${owned} of ${qty} owned${node.need > 0 && node.crafted && reduced ? ", the rest crafted from owned materials" : ""}"`
+        ? ` data-tip="${owned} of ${qty} owned${node.need > 0 && node.crafted && !node.buyQty && reduced ? ", the rest crafted from owned materials" : ""}"`
         : reduced ? ` data-tip="netted with your inventory (owned materials inside this craft)"` : "";
       const expandable = o.seen && node.children && !o.seen.has(material);
       const open = expandable && openSubrecipes.has(material);
@@ -2205,9 +2206,10 @@
     // inventory credit, and its child rows. `seen` guards re-expansion up the tree.
     const treeBody = (node, seen, all) => {
       const credit = node.gross != null && node.line != null ? node.gross - node.line : 0;
-      const label = node.need > 1 ? `Craft price (${node.need}×)` : node.qty > 1 && node.need === 1 ? `Craft price (1×)` : "Craft price";
+      const label = node.buyQty > 0 ? "Craft and buy total" : node.need > 1 ? `Craft price (${node.need}×)` : node.qty > 1 && node.need === 1 ? `Craft price (1×)` : "Craft price";
       const rows = (node.children || []).map((k) => matRow(k, { seen, all })).join("");
       return `<div class="grid"><div class="k">${label}</div><div class="v gold best">${fmt(node.line)}</div>`
+        + (node.buyQty > 0 ? `<div class="k">Buy ${node.buyQty}×</div><div class="v gold">${fmt(node.buyGold)}</div>` : "")
         + `${credit > 0 ? `<div class="k">from inventory</div><div class="v gold">− ${fmt(credit)} <span class="muted">(owned, netted above)</span></div>` : ""}</div>
         <div class="mats">${rows}</div>`;
     };
@@ -2220,9 +2222,9 @@
       const names = Object.keys(leaves);
       if (!names.length) return "";
       const rows = names.sort((a, b) => a.localeCompare(b)).map((n) => {
-        const l = leaves[n], unit = cost(n);
+        const l = leaves[n];
         const short = Math.max(0, l.qty - l.owned);
-        const gold = unit == null ? null : unit * short;
+        const gold = l.gold, unit = short > 0 && gold != null ? gold / short : cost(n);
         const st = l.owned >= l.qty ? `<span class="pos">covered</span>` : l.owned > 0 ? `<span class="muted">${l.owned} of ${l.qty} owned</span>` : `<span class="muted">none owned</span>`;
         return `<span class="mq">${l.qty} ×</span><span class="mn">${esc(n)}</span><span class="mu">${fmt(unit)} ea</span><span class="ml${short === 0 ? " owned" : ""}">${fmt(gold)}</span><span class="mt">${st}</span>${invStepper(n)}`;
       }).join("");
@@ -2244,7 +2246,7 @@
       const pool = netted ? { ...(baseOwned || inventory) } : {};
       const noExpand = new Set([...seen, name]);
       // A minimal ctx (not moveCtx: the catalog renders before that is initialised).
-      const tree = recipeTree({ recipes, cost, craftCost, priceOf }, name, 1, pool, { noExpand, omit: seen });
+      const tree = recipeTree({ recipes, cost, netCost }, name, 1, pool, { noExpand, omit: seen });
       const all = deep ? recipeTreeTotals(tree).all : null;
       const mats = tree.children.map((k) => matRow(k, deep ? { seen: noExpand, all } : {})).join("");
       const r = recipes[name];
@@ -3466,7 +3468,7 @@
         return needs;
       }
       if (thMode === "maximize") {
-        // "points" is not a statDiff key, it routes to solveBudget in buildThresholdView,
+        // "points" is not a statDiff key, it routes to solveMaxPoints in buildThresholdView,
         // so keep it out of the stat needs handed to the greedy stat-maximizer.
         for (const k of thMaximize) if (k !== "points") needs[k] = Infinity;
         return needs;
@@ -3498,7 +3500,7 @@
     //   • Maximize / Raid, no per-stat floor inputs, so floor = current (hold the line while
     //     pushing other stats); here the Tradeoffs toggle (allowLossy) is the only relax knob and it
     //     clears these IMPLICIT floors so sacrifices are allowed (with the per-move losses shown).
-    // Maximize-points routes through solveBudget (point-maximizing, non-regressing) → no floors.
+    // Maximize-points routes through solveMaxPoints (finished-setup comparison) → no floors.
     const floorsFor = () => {
       const f = {};
       if (thMode === "target") {
@@ -3542,10 +3544,9 @@
     function buildThresholdView() {
       let needs, solved;
       if (thMode === "maximize" && thMaximize.has("points")) {
-        // Maximize total ranking points = an unbounded budget knapsack (take every
-        // net-positive move). Distinct from maximizing individual stats below.
+        // Compare finished gear by ranking points, then by gold.
         needs = { points: Infinity };
-        solved = solveBudget(Infinity, loadout, moveCtx);
+        solved = solveMaxPoints(loadout, moveCtx);
       } else {
         needs = thNeeds();
         // Target/Maximize/Raid assemble the cheapest bundle to reach their goals.
@@ -3567,23 +3568,12 @@
         .filter((m) => m.type === "baseSwap" || (m.type === "tierStep" && m.wipe && !m.wipePreserved))
         .map((m) => m.slot));
 
-      // Default display order: gold-per-point ascending, BUT a base-swapped slot's moves
-      // stay together in canonical order (base swap → enchant → enhance) so the prerequisite
-      // base swap renders before the enchant/enhance now sitting on it (else a cheap scroll
-      // sorts above the base it depends on, reading as "enchant the old item, then throw it
-      // away". SPEC §7.2). Only base-swapped slots form a real dependency group; the group
-      // is anchored by its best (lowest) gold/pt. Moves on slots WITHOUT a base swap are
-      // INDEPENDENT (prefix and suffix don't depend on each other), so each is its own unit
-      // and sorts on its own gold/pt, a pricey scroll never rides up under a cheaper sibling.
-      // A slot forms a dependency group when its moves must stay ORDERED + contiguous:
-      //   • a base swap (the enchant/enhance now sit on the new base), or
-      //   • a Destruction tune chain. Dest II requires Dest I first, so the cheaper-per-
-      //     point Dest II must NOT float above its Dest I prerequisite.
-      // Grouped slots keep their canonical (chosen) order and the group anchors at its best
-      // (lowest) gold/pt. Other moves (independent prefix/suffix, a lone tune) stand alone.
+      // Keep base changes and tuning prerequisites ahead of their dependent moves.
+      // Maximize also groups non-wipe tier upgrades, which can unlock new tuning caps.
+      const tieredSlots = new Set(needs.points ? chosen.filter((m) => m.type === "tierStep").map((m) => m.slot) : []);
       const tuneCount = {};
       for (const m of chosen) if (m.type === "tuneStep") tuneCount[m.slot] = (tuneCount[m.slot] || 0) + 1;
-      const groupedSlot = (slot) => rebasedSlots.has(slot) || tuneCount[slot] > 1;
+      const groupedSlot = (slot) => rebasedSlots.has(slot) || tieredSlots.has(slot) || tuneCount[slot] > 1;
       const gpp = (m) => Number.isFinite(m.goldPerPoint) ? m.goldPerPoint : Infinity;
       const units = [], grouped = new Map();
       for (const m of chosen) {
@@ -3598,25 +3588,34 @@
       // the gpp so "same as shown" groups; raw gpp is the final tiebreak for stability.
       const unitGpp = (u) => Math.min(...u.map(gpp));
       const unitDest = (u) => Math.max(...u.map((m) => m.existingDest ?? -1));
-      units.sort((a, b) => {
+      if (!needs.points) units.sort((a, b) => {
         const ra = Math.round(unitGpp(a)), rb = Math.round(unitGpp(b));
         if (ra !== rb) return ra - rb;
         if (unitDest(a) !== unitDest(b)) return unitDest(b) - unitDest(a);
         return unitGpp(a) - unitGpp(b);
       });
       const orderIx = new Map(units.flat().map((m, i) => [m, i]));
+      const pointsGroup = new Map();
+      if (needs.points) for (const unit of units) {
+        const points = unit.reduce((sum, move) => sum + move.pointGain, 0);
+        const gold = unit.reduce((sum, move) => sum + move.goldCost, 0);
+        const group = { points, gold, order: orderIx.get(unit[0]) };
+        for (const move of unit) pointsGroup.set(move, group);
+      }
 
       return {
-        columns: [{ label: `Cheapest bundle (${chosen.length})` }, { label: "Type" }, { label: "Slot" },
+        columns: [{ label: `${needs.points ? "Highest-scoring bundle" : "Cheapest bundle"} (${chosen.length})` }, { label: "Type" }, { label: "Slot" },
                   { label: "Stat change" }, { label: "Pts", num: true }, { label: "Gold", num: true },
                   { label: "Gold / Pt", num: true }],
-        defaultSort: { col: 6, dir: "asc" }, // gold-per-point, prereq-safe (slot moves stay grouped & canonical)
+        defaultSort: needs.points ? { col: 4, dir: "desc" } : { col: 6, dir: "asc" },
+        groupPointSort: Boolean(needs.points),
         rows: chosen.map((m) => ({
           key: moveKey(m), search: moveSearch(m), pts: m.pointGain, gold: m.goldCost,
           // Dependency group (base swap, or a Dest tune chain) → the renderer brackets
           // contiguous same-group rows and they stay in canonical order. null = independent.
           group: groupedSlot(m.slot) ? m.slot : null,
-          sort: [orderIx.get(m), TYPE_LABEL[m.type], m.slot, "", m.pointGain, m.goldCost, orderIx.get(m)],
+          pointsGroup: pointsGroup.get(m),
+          sort: [orderIx.get(m), TYPE_LABEL[m.type], m.slot, "", m.pointGain, m.goldCost, needs.points ? gpp(m) : orderIx.get(m)],
           cells: [moveLabel(m, rebasedSlots), ["", pill(TYPE_LABEL[m.type])], ["", pill(m.slot)],
             ["", helpsCell(m)], ["num", `<span class="${m.pointGain < 0 ? "neg" : "pos"}">${sfmt(m.pointGain)}</span>`], ["num", fmt(m.goldCost)],
             ["num", Number.isFinite(m.goldPerPoint) ? fmt(m.goldPerPoint) : "—"]],
@@ -3869,11 +3868,15 @@
       // bracket stays contiguous and head-first under both A-Z and Z-A. Every other column is a
       // flat value sort that scatters families (bracket then drops, below).
       const catalogItemSort = catalogTab && sort.col === 0;
+      const groupPointSort = v.groupPointSort && sort.col === 4;
       if (catalogItemSort) {
         rows.sort((a, b) => {
           const g = compare(a.groupKey, b.groupKey, sort.dir);
           return g !== 0 ? g : a.within - b.within;
         });
+      } else if (groupPointSort) {
+        rows.sort((a, b) => compare(a.pointsGroup.points, b.pointsGroup.points, sort.dir)
+          || a.pointsGroup.gold - b.pointsGroup.gold || a.pointsGroup.order - b.pointsGroup.order);
       } else {
         rows.sort((r1, r2) => compare(r1.sort[sort.col], r2.sort[sort.col], sort.dir));
       }
@@ -3893,7 +3896,7 @@
       // direction). Any other column sort reorders by a raw value, a child can land before its
       // head, or members scatter, so we drop the bracketing then to avoid misleading nesting.
       const ds = v.defaultSort || {};
-      const inDefaultOrder = (sort.col === ds.col && sort.dir === ds.dir) || catalogItemSort;
+      const inDefaultOrder = (sort.col === ds.col && sort.dir === ds.dir) || catalogItemSort || groupPointSort;
       // Taller rows + muted labels are Upgrades-only (SPEC §22); every other tab keeps 6px rows.
       document.getElementById("maintable").classList.toggle("upgrows", active === UPGRADES_TAB);
 
@@ -3912,7 +3915,9 @@
         const main = `<tr class="mainrow ${grpCls} ${r.detail ? "expandable" : ""}" data-key="${r.key.replace(/"/g, "&quot;")}">` +
           r.cells.map((cell, i) => [cell, i]).filter(([, i]) => showCol(i)).map(([cell, i]) => {
             const [cls, html] = Array.isArray(cell) ? cell : ["", cell];
-            return `<td class="${cls}">${i === 0 ? caret + " " + conn : ""}${html}</td>`;
+            const groupTotal = i === 4 && isHead && groupPointSort
+              ? `<br><span class="muted">${sfmt(r.pointsGroup.points)} group total</span>` : "";
+            return `<td class="${cls}">${i === 0 ? caret + " " + conn : ""}${html}${groupTotal}</td>`;
           }).join("") + "</tr>";
         const det = open && r.detail
           ? `<tr class="detailrow"><td colspan="${colCount}">${r.detail}</td></tr>` : "";
@@ -4166,7 +4171,7 @@
       const hint = thMode === "raid"
         ? `Pick a raid. The app sets its goals (Quick-Battle entry <b>floors</b>, with Balance/Crit/Crit Res raised to the raid's <b>caps</b>) and assembles the cheapest bundle to reach them. Defaults to the easiest raid your current stats can't yet enter.`
         : thMode === "maximize"
-        ? `Check <b>Ranking points</b> for the best overall gear, or check specific stats to push them as far as your gear allows (accepting tradeoffs on others, e.g. Att Spd at the cost of Balance). Points and stats are mutually exclusive.`
+        ? `Check <b>Ranking points</b> to maximize the finished setup's score, with lower gold cost breaking ties. Or check specific stats to push them as far as your gear allows (accepting tradeoffs on others, e.g. Att Spd at the cost of Balance). Points and stats are mutually exclusive.`
         : `Enter a <b>Target ≥</b> only for the stats you care about. Each is both a goal (if above your current) and a hard <b>floor</b> the bundle won't drop below. Leave a stat blank for no constraint. The app assembles the cheapest bundle to reach your goals without breaching a floor (greedy, SPEC §7.2). Current totals seed from your character. Edit if stale.`;
       thresholdPanel.innerHTML =
         `<h3>Target</h3><p class="hint">${hint}</p>` +
@@ -5775,7 +5780,7 @@
       const planBundle = chosen.length
         ? `<div class="tplanbar"><button type="button" data-th-plan class="planbtn">Copy bundle to Planner (${chosen.length} move${chosen.length !== 1 ? "s" : ""})</button></div>`
         : "";
-      if (maxMode && needs.points) { // maximize ranking points (routes through solveBudget)
+      if (maxMode && needs.points) { // maximize ranking points (routes through solveMaxPoints)
         const sl = Object.keys(STAT_LABEL).filter((s) => (gained[s] || 0) !== 0)
           .map((s) => `<div class="k">${STAT_LABEL[s]}</div><div class="v">${sfmt(gained[s])}</div>`).join("");
         el.innerHTML = `<div class="grid">` +
@@ -7587,9 +7592,11 @@
         const body = i >= n
           ? `<span class="scan-circuit-done">Circuit complete, all ${n} runs logged.</span>
              <button class="scan-junk-btn" data-circuit-step="restart" title="Start this circuit over">↻ restart</button>`
-          : `<span class="scan-circuit-pos">${i + 1}/${n}: <b>${escTxt(circuit.seq[i])}</b>${i + 1 < n ? `<span class="hint"> · next ${escTxt(circuit.seq[i + 1])}</span>` : `<span class="hint"> · last one</span>`}</span>
-             <button class="scan-junk-btn" data-circuit-step="-1" title="Back one step">‹</button>
-             <button class="scan-junk-btn" data-circuit-step="1" title="Skip to the next step">›</button>`;
+          : `<span class="scan-circuit-nav">
+               <button type="button" class="scan-junk-btn" data-circuit-step="-1" title="Back one step">‹</button>
+               <button type="button" class="scan-junk-btn" data-circuit-step="1" title="Skip to the next step">›</button>
+             </span>
+             <span class="scan-circuit-pos">${i + 1}/${n}: <b>${escTxt(circuit.seq[i])}</b>${i + 1 < n ? `<span class="hint"> · next ${escTxt(circuit.seq[i + 1])}</span>` : `<span class="hint"> · last one</span>`}</span>`;
         return `<div class="scan-charname"><span class="scan-field-lbl">Circuit</span>${body}
           <span class="help-icon" tabindex="0" data-tip="Saving a run advances the circuit to its next raid.\nIt runs through once and then reports complete, use ↻ to go again.\n‹ › step manually, e.g. to skip a raid you're not doing.">?</span></div>`;
       })() : "";

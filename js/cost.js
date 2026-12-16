@@ -83,64 +83,75 @@ export function makeCoster(prices, recipes, { basis = PRICE_BASIS, freeItems = n
     return result;
   }
 
-  // Inventory-aware acquisition (SPEC §5.2 inventory)
-  // Gold to acquire `qty` units of `name` while drawing down `owned` (a {name:count}
-  // map, MUTATED in place) at ANY node: owned units of the item are consumed FIRST
-  // (an owned crafted intermediate is NOT expanded; owned leaves subtract), and only
-  // the shortfall is bought/crafted, choosing buy-vs-craft exactly like cost(), so an
-  // EMPTY `owned` reproduces qty·cost(name) unchanged. Each consumed unit is tallied
-  // into `used` (when provided). Returns null when a needed leaf is unpriceable (same
-  // as cost()). Callers clone the live inventory PER MOVE, naive per-move netting: a
-  // move may credit the full stock; nothing is globally allocated across the ranked list.
-  function netCost(name, qty, owned, used) {
+  // Price a batch against one stock pool. Each possible craft quantity gets a
+  // scratch pool so only the winning split draws inventory.
+  function netCost(name, qty, owned, used, detail = null, noExpand = null) {
     if (qty <= 0) return 0;
     const have = owned[name] || 0;
     const take = Math.min(have, qty);
-    if (take > 0) { owned[name] = have - take; if (used) used[name] = (used[name] || 0) + take; }
+    if (take > 0) {
+      owned[name] = have - take;
+      if (used) used[name] = (used[name] || 0) + take;
+    }
     const need = qty - take;
-    if (need <= 0) return 0;
-    if (freeItems && freeItems.has(name)) return 0;
-    // Fast path: nothing owned anywhere in this item's recipe closure → no stock can
-    // credit the shortfall, so the inventory-aware price IS the plain memoized cost()
-    // (which already folds in buy-vs-craft and freeItems). Skips the per-node recipe
-    // walk + owned-map clones that dominate solver time when the inventory is small
-    // relative to the recipe universe.
-    if (ownsNoneOf(name, owned)) {
-      const c = cost(name);
-      return c == null ? null : need * c;
+    if (detail) Object.assign(detail, { owned: take, need, craftQty: 0, buyQty: 0, buyGold: 0, fee: 0, children: null });
+    if (need <= 0 || freeItems?.has(name)) return 0;
+
+    const hasStock = !ownsNoneOf(name, owned);
+    if (!detail && !hasStock) {
+      const unit = cost(name);
+      return unit == null ? null : need * unit;
     }
+
     const market = marketOf(name);
-    const buy = market != null ? market * need : null;
-    // Craft path: draw the recipe's materials down against the CURRENT inventory on a
-    // scratch clone, so we can compare its true (inventory-aware) cost against buying
-    // WITHOUT committing. This is what lets owned ingredients flip a rune from "buy" to
-    // "craft" even when its market price is below its nominal (all-bought) craft cost.
-    // The old shortcut compared market vs the market-priced craft and skipped the recipe
-    // entirely when buying looked cheaper, hiding the ingredients the player already owns.
-    // `building` guards recipe cycles (a cyclic recipe can't be priced → craft stays null).
-    let craft = null, craftOwned = null, craftUsed = null;
-    if (recipes[name] && !building.has(name)) {
+    let best = market == null ? null : { gold: market * need, craftQty: 0 };
+    const recipe = recipes[name];
+    if (recipe && !building.has(name) && !noExpand?.has(name)) {
       building.add(name);
-      const r = recipes[name];
-      craftOwned = { ...owned };
-      craftUsed = used ? { ...used } : null;
-      let total = (r.fee || 0) * need, ok = true;
-      for (const { material, qty: q } of r.materials) {
-        const c = netCost(material, q * need, craftOwned, craftUsed);
-        if (c == null) { ok = false; break; }
-        total += c;
+      try {
+        const fee = recipe.fee || 0;
+        // With no relevant stock, linear prices only need the two endpoints.
+        // Try the full quantity first to preserve fractional EV recipe quantities.
+        const priceCraft = (craftQty) => {
+          const buyGold = (need - craftQty) * (market ?? 0);
+          let gold = fee * craftQty + buyGold;
+          if (best && gold > best.gold) return;
+          const stock = { ...owned };
+          const tally = used ? { ...used } : null;
+          const children = detail ? [] : null;
+          for (const { material, qty: per } of recipe.materials) {
+            const child = detail ? { name: material, qty: per * craftQty, per, crafts: craftQty } : null;
+            const line = netCost(material, per * craftQty, stock, tally, child, noExpand);
+            if (line == null) return;
+            gold += line;
+            if (child) children.push({ ...child, line });
+          }
+          if (!best || gold < best.gold || (gold === best.gold && craftQty > best.craftQty)) {
+            best = { gold, craftQty, stock, tally, children };
+          }
+        };
+        priceCraft(need);
+        if (hasStock && market != null && recipe.materials.length) {
+          for (let craftQty = Math.ceil(need) - 1; craftQty > 0; craftQty--) priceCraft(craftQty);
+        }
+      } finally {
+        building.delete(name);
       }
-      building.delete(name);
-      if (ok) craft = total;
     }
-    // Take the cheaper priceable path and commit its inventory draw-down.
-    if (craft != null && (buy == null || craft <= buy)) {
-      for (const k in owned) delete owned[k];
-      Object.assign(owned, craftOwned);
-      if (used && craftUsed) { for (const k in used) delete used[k]; Object.assign(used, craftUsed); }
-      return craft;
+
+    if (!best) return null;
+    if (best.stock) {
+      Object.assign(owned, best.stock);
+      if (used) Object.assign(used, best.tally);
     }
-    return buy;
+    if (detail) {
+      detail.craftQty = best.craftQty;
+      detail.buyQty = need - best.craftQty;
+      detail.buyGold = detail.buyQty * (market ?? 0);
+      detail.fee = (recipe?.fee || 0) * best.craftQty;
+      detail.children = best.children ?? null;
+    }
+    return best.gold;
   }
 
   // Drop all cached costs, call after mutating `freeItems` (or `prices`) so the
