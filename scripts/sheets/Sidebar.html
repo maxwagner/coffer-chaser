@@ -117,9 +117,10 @@
   <!-- PUSH TO SITE -->
   <div class="section">
     <h2>🚀 Push to Site</h2>
-    <p class="desc">Sends the sheet data to GitHub now instead of waiting for the 10-minute idle timer. The site updates ~2–3 minutes later.</p>
+    <p class="desc">Queues a refresh and publishes the latest available Sheet data to the site.</p>
     <button class="btn-push" id="pushBtn" onclick="doPush()">Push Now</button>
     <div class="msg" id="pushMsg"></div>
+    <a id="pushStatus" target="_blank" rel="noopener" hidden>View refresh request on GitHub</a>
   </div>
 
   <script>
@@ -209,10 +210,16 @@
     function doPush() {
       setLoading('pushBtn', true);
       document.getElementById('pushMsg').style.display = 'none';
+      const status = document.getElementById('pushStatus');
+      status.hidden = true;
       google.script.run
         .withSuccessHandler(function(res) {
           setLoading('pushBtn', false);
           showMsg('pushMsg', res.ok, res.msg);
+          if (res.ok && res.url) {
+            status.href = res.url;
+            status.hidden = false;
+          }
         })
         .withFailureHandler(function(err) {
           setLoading('pushBtn', false);

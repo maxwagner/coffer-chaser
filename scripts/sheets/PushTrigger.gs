@@ -4,15 +4,14 @@
 // `npm run sheets:push` (clasp). Do not paste by hand.
 //
 // What it does: every edit resets a 10-minute timer; when the sheet has been quiet
-// for 10 straight minutes, it fires ONE repository_dispatch to GitHub, which runs
-// .github/workflows/refresh-data.yml (fetch tabs, commit data/*.csv if changed,
-// Pages redeploys). A slow hour-long editing session = one push at the end.
+// for 10 straight minutes, it records one request on the sheet-refresh branch.
+// GitHub Actions runs the refresh on main and deploys the committed CSVs to Pages.
 // Manual pushes: sidebar "Push Now" button and the menu's "Push to Site".
 //
 // One-time setup (already done for this sheet; here for rebuild-from-scratch):
 // 1. GitHub fine-grained personal access token, repository access ONLY
-//    maxwagner/coffer-chaser, permission Contents: Read and write. "Public
-//    repositories" access mode is read-only and 403s repository_dispatch.
+//    maxwagner/coffer-chaser, permission Contents: Read and write. This writes
+//    only a request marker. The workflow uses its own token to refresh and deploy.
 // 2. Apps Script Project Settings (gear icon) > Script Properties:
 //      GH_TOKEN = <the token>
 // 3. Run `setup` once in the script editor (installs the onChange trigger).
@@ -20,6 +19,8 @@
 //    in the repo's Actions tab.
 
 const REPO = "maxwagner/coffer-chaser";
+const REQUEST_BRANCH = "sheet-refresh";
+const REQUEST_FILE = ".sheet-refresh-request.json";
 const DEBOUNCE_MINUTES = 10;
 
 // Run this once by hand to install the onChange trigger.
@@ -67,12 +68,12 @@ function queuePushAfterScriptWrite() {
   }
 }
 
-// Manual push for the sidebar: fire immediately, cancel any pending debounce timer
-// (firePush deletes them), and return a result object for the sidebar to display.
+// Leave any pending automatic push in place. It can pick up changes that Google
+// has not propagated to its published CSV exports at the time of the manual push.
 function pushNow() {
   try {
-    firePush();
-    return { ok: true, msg: "Push sent. The refresh workflow is starting; data lands in ~2-3 min." };
+    const sha = requestSiteRefresh();
+    return { ok: true, msg: `Refresh queued (${sha.slice(0, 7)}).`, url: `https://github.com/${REPO}/commit/${sha}/checks` };
   } catch (e) {
     return { ok: false, msg: String(e.message || e) };
   }
@@ -81,28 +82,59 @@ function pushNow() {
 // Same manual push, but for the 🪙 menu (menu items can't render a sidebar msg box).
 function pushToSiteMenu() {
   const res = pushNow();
-  SpreadsheetApp.getUi().alert(res.ok ? "✓ " + res.msg : "Push failed: " + res.msg);
+  SpreadsheetApp.getUi().alert(res.ok ? `${res.msg}\n${res.url}` : "Push failed: " + res.msg);
 }
 
-// The debounced payload: one repository_dispatch, then clean up our own trigger.
-function firePush() {
-  ScriptApp.getProjectTriggers()
-    .filter((t) => t.getHandlerFunction() === "firePush")
-    .forEach((t) => ScriptApp.deleteTrigger(t));
+function firePush(event) {
+  try {
+    if (event?.triggerUid && !ScriptApp.getProjectTriggers().some((t) => t.getUniqueId() === event.triggerUid)) return;
+    return requestSiteRefresh();
+  } finally {
+    if (event?.triggerUid) ScriptApp.getProjectTriggers()
+      .filter((t) => t.getUniqueId() === event.triggerUid)
+      .forEach((t) => ScriptApp.deleteTrigger(t));
+  }
+}
+
+function requestSiteRefresh() {
   const token = PropertiesService.getScriptProperties().getProperty("GH_TOKEN");
   if (!token) throw new Error("Script property GH_TOKEN is not set");
-  const res = UrlFetchApp.fetch(`https://api.github.com/repos/${REPO}/dispatches`, {
-    method: "post",
-    headers: {
-      Authorization: `Bearer ${token}`,
-      Accept: "application/vnd.github+json",
-    },
-    contentType: "application/json",
-    payload: JSON.stringify({ event_type: "sheet-updated" }),
+  const url = `https://api.github.com/repos/${REPO}/contents/${REQUEST_FILE}`;
+  const options = {
+    headers: { Authorization: `Bearer ${token}`, Accept: "application/vnd.github+json" },
     muteHttpExceptions: true,
-  });
-  // 204 = accepted. Anything else surfaces in the Apps Script execution log.
-  if (res.getResponseCode() !== 204) {
-    throw new Error(`GitHub dispatch failed: HTTP ${res.getResponseCode()} ${res.getContentText()}`);
+  };
+  const requestedAt = new Date().toISOString();
+  const payload = {
+    branch: REQUEST_BRANCH,
+    message: `Queue Sheet refresh ${requestedAt}`,
+    content: Utilities.base64Encode(JSON.stringify({ requestedAt, requestId: Utilities.getUuid() }) + "\n"),
+  };
+  // Serialize updates from the Sheet so file revisions do not race one another.
+  const lock = LockService.getScriptLock();
+  lock.waitLock(10000);
+  try {
+    const existing = UrlFetchApp.fetch(`${url}?ref=${REQUEST_BRANCH}`, options);
+    if (existing.getResponseCode() === 200) {
+      payload.sha = JSON.parse(existing.getContentText()).sha;
+    } else if (existing.getResponseCode() !== 404) {
+      throw githubRequestError("read the refresh request", existing);
+    }
+    const saved = UrlFetchApp.fetch(url, {
+      ...options, method: "put", contentType: "application/json", payload: JSON.stringify(payload),
+    });
+    if (![200, 201].includes(saved.getResponseCode())) throw githubRequestError("queue the refresh", saved);
+    const sha = JSON.parse(saved.getContentText()).commit?.sha;
+    if (!sha || !/^[0-9a-f]{40}$/.test(sha)) throw new Error("GitHub did not return a refresh request commit");
+    console.log(`Queued Coffer Chaser refresh ${sha}`);
+    return sha;
+  } finally {
+    lock.releaseLock();
   }
+}
+
+function githubRequestError(action, response) {
+  let message = "";
+  try { message = JSON.parse(response.getContentText()).message || ""; } catch { /* no JSON error */ }
+  return new Error(`GitHub could not ${action} (HTTP ${response.getResponseCode()})${message ? `: ${message}` : "."}`);
 }

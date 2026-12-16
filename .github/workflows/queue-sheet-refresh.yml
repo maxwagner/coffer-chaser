@@ -1,0 +1,28 @@
+name: Queue Sheet refresh
+run-name: Sheet request ${{ github.sha }}
+
+on:
+  push:
+    branches: [sheet-refresh]
+    paths: [.sheet-refresh-request.json]
+
+permissions:
+  actions: write
+
+jobs:
+  queue:
+    runs-on: ubuntu-latest
+    timeout-minutes: 2
+    steps:
+      - name: Start the refresh workflow on main
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          url=$(gh api --method POST \
+            "repos/$GITHUB_REPOSITORY/actions/workflows/refresh-data.yml/dispatches" \
+            -H 'X-GitHub-Api-Version: 2026-03-10' \
+            -f ref=main -f "inputs[sheet_request]=$GITHUB_SHA" \
+            --jq '.html_url // empty')
+          if [[ -n "$url" ]]; then
+            printf 'Refresh and publish: %s\n' "$url" >> "$GITHUB_STEP_SUMMARY"
+          fi

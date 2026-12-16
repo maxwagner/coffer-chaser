@@ -64,8 +64,8 @@ export function headerIndex(headerRow, names, width = headerRow.length) {
 }
 
 // Fetch a tab's CSV rows from the committed data/*.csv snapshot. Snapshot-only by
-// design: the Sheet pushes edits into the repo itself (scripts/sheet-push-trigger.gs
-// fires .github/workflows/refresh-data.yml, weekly cron as backstop), so the app has
+// design: scripts/sheets/PushTrigger.gs queues the refresh and Pages workflow.
+// A weekly schedule is the backstop. The app has
 // no runtime dependency on Google's publish endpoint. That endpoint throttles and
 // occasionally hangs a request, and boot used to block on the slowest of 12 tabs.
 // `liveUrl` is unused at runtime; it stays in the signature because the loaders pass

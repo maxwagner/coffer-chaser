@@ -10,27 +10,43 @@
 # including creating its snapshot file the first time.
 
 name: Refresh data snapshots
+run-name: ${{ inputs.sheet_request && format('Refresh Sheet request {0}', inputs.sheet_request) || 'Refresh and publish Coffer Chaser' }}
 
 on:
+  push:
+    branches: [main]
   schedule:
     - cron: "0 9 * * 1" # Mondays 09:00 UTC, backstop in case the sheet trigger breaks
-  workflow_dispatch: # and on demand from the Actions tab
-  repository_dispatch: # and pushed from the Sheet itself (scripts/sheets/PushTrigger.gs)
+  workflow_dispatch:
+    inputs:
+      sheet_request:
+        description: Commit recording the Sheet request, if any
+        type: string
+  repository_dispatch:
     types: [sheet-updated]
 
-permissions:
-  contents: write
+concurrency:
+  group: coffer-chaser-pages
+  cancel-in-progress: false
+
+permissions: {}
 
 jobs:
   refresh:
+    permissions:
+      contents: write
     runs-on: ubuntu-latest
     # The refresh script aborts stalled fetches itself (30s x3 per tab); this is the
     # backstop so a surprise hang can never burn the default 6h of Actions minutes.
     timeout-minutes: 15
+    outputs:
+      fetch_outcome: ${{ steps.refresh.outcome }}
     steps:
       # v5 of both actions runs on Node 24; the v4 pair still declares Node 20, which
       # the runners now force-upgrade with a deprecation warning.
       - uses: actions/checkout@v5
+        with:
+          ref: main
       - uses: actions/setup-node@v5
         with:
           node-version: "22"
@@ -43,17 +59,39 @@ jobs:
         run: node scripts/refresh-data.mjs
       - name: Commit changed snapshots
         run: |
-          if git diff --quiet -- data/; then
+          git add data/
+          if git diff --cached --quiet -- data/; then
             echo "snapshots already current"
             exit 0
           fi
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
-          git add data/
           git commit -m "Refresh data snapshots from the published Sheet"
-          git push
-      - name: Surface fetch failures
-        if: steps.refresh.outcome == 'failure'
+          git push origin HEAD:main
+      - name: Prepare site from the committed revision
         run: |
-          echo "::error::refresh-data.mjs reported a failed tab; see the refresh step log"
+          mkdir -p "$RUNNER_TEMP/coffer-site"
+          git archive HEAD | tar -x -C "$RUNNER_TEMP/coffer-site"
+          git log -1 --format='Publishing %h %s'
+      - uses: actions/upload-pages-artifact@v4
+        with:
+          path: ${{ runner.temp }}/coffer-site
+
+  deploy:
+    needs: refresh
+    permissions:
+      pages: write
+      id-token: write
+    runs-on: ubuntu-latest
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    steps:
+      - name: Deploy to GitHub Pages
+        id: deployment
+        uses: actions/deploy-pages@v4
+      - name: Surface partial refresh failures
+        if: needs.refresh.outputs.fetch_outcome == 'failure'
+        run: |
+          echo "::error::Published the available snapshots, but one or more Sheet tabs failed to refresh"
           exit 1

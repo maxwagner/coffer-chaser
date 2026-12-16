@@ -7,7 +7,7 @@
 // The tab list is NOT maintained here: it is read straight out of js/config.js by
 // pairing each `*_CSV_URL` export with its `*_CSV_FALLBACK` sibling, so a tab added
 // to config is picked up automatically. The snapshots are the app's ONLY runtime data
-// (js/sheet.js is snapshot-only; the Sheet pushes edits here via repository_dispatch),
+// (js/sheet.js is snapshot-only; a Sheet request runs the refresh and Pages workflow),
 // so this script is the sole bridge between the Sheet and what users see.
 
 import { readFile, writeFile } from "node:fs/promises";
