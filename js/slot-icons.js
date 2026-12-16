@@ -137,6 +137,8 @@ export const SLOT_GLYPHS = Object.freeze({
   // The artifact slot uses the war-goddess glyph for EVERY artifact right now. Per-item
   // glyphs are drawn and exported (ARTIFACT_GLYPHS below) but not wired up yet.
   artifact: ARTIFACT_GLYPHS.goddess,
+  insignia: `<path class="g" d="M5 2h14v12l-7 7-7-7z"/>
+    <path class="d" d="m12 5 1.4 3.1 3.4.4-2.5 2.3.7 3.4-3-1.7-3 1.7.7-3.4-2.5-2.3 3.4-.4z"/>`,
   // rhod = Rhod Compass: a compass rose, not a needle. Heavier rim than the brooch's
   // (2.2 vs 1.3) plus an 8-point star filling the dial, so the two never read alike at 24px.
   rhod: `<path class="g" fill-rule="evenodd" d="M12 1.4a10.6 10.6 0 1 0 0 21.2 10.6 10.6 0 1 0 0-21.2zm0 2.2a8.4 8.4 0 1 1 0 16.8 8.4 8.4 0 0 1 0-16.8z"/>
@@ -155,7 +157,7 @@ const SLOT_NAMES = Object.freeze({
   weapon: "Weapon", helm: "Helm", chest: "Chest armor", pant: "Pants", hand: "Gloves",
   feet: "Boots", necklace: "Necklace", earrings: "Earrings", belt: "Belt",
   brooch: "Brooch", ring1: "Ring 1", ring2: "Ring 2", ring: "Ring", totem: "Totem",
-  artifact: "Artifact", rhod: "Rhod Compass",
+  artifact: "Artifact", rhod: "Rhod Compass", insignia: "Insignia",
 });
 
 /** Display name for a slot id ("pant" → "Pants"); falls back to the id itself. */

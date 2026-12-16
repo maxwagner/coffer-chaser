@@ -1,0 +1,3 @@
+<svg xmlns="http://www.w3.org/2000/svg" class="slot-ico slot-ico-tile" viewBox="0 0 24 24" width="32" height="32" role="img" aria-label="insignia"><style>.g{fill:#8a9ab8}.gs{stroke:#8a9ab8}.d{fill:#1a1e26}</style><defs><linearGradient id="slotTileBg" x1="0" y1="0" x2="0" y2="1">
+    <stop offset="0" stop-color="#232833"/><stop offset="1" stop-color="#14171d"/></linearGradient></defs><rect width="24" height="24" rx="6" fill="url(#slotTileBg)"/><g transform="translate(12 12) scale(.64) translate(-12 -12)"><path class="g" d="M5 2h14v12l-7 7-7-7z"/>
+    <path class="d" d="m12 5 1.4 3.1 3.4.4-2.5 2.3.7 3.4-3-1.7-3 1.7.7-3.4-2.5-2.3 3.4-.4z"/></g></svg>

@@ -160,3 +160,20 @@ Werewolf Paw,1,Artifact,,,,,,,,,,,,"Increases Att Spd by 20% when used, 20s dura
 White Kitty Brooch,70,Brooch,,,,,,,,2,,,,,,,,
 White Kitty Necklace,60,Necklace,,50,,,,,,,,,,,,,,
 Yoke of Mortality,125,"Ring 1, Ring 2",,,8,,,,9,,,125,,,140,70,180,80
+Eriu Boots,125,Feet,,4888,,36,900,,,,,500,,,225,113,304,100
+Beginner Eriu Boots,125,Feet,,5118,,37,945,,,,,500,,,225,113,304,100
+Fine Eriu Boots,125,Feet,,5348,,38,990,,,,,500,,,225,113,304,100
+Superior Eriu Boots,125,Feet,,5578,,39,1035,,,,,500,,,225,113,304,100
+Rare Eriu Boots,125,Feet,,5808,,40,1080,,,,,500,,,225,113,304,100
+Legendary Eriu Boots,125,Feet,,6158,,41,1125,,,,,500,,,225,113,304,100
+Legendary Eriu Weapon,125,Weapon,44150,,142,,5000,,81,47,,,,,110,60,148,80
+Yoke of Domination,125,"Ring 1, Ring 2",,,9,,,,8,,,125,,,140,70,180,80
+War God's Rusty Insignia,,Insignia,500,,1,,,,,,,,,,,,,
+War God's Insignia,,Insignia,500,,3,,,,,,,,,,,,,
+War God's Shining Insignia,,Insignia,500,,3,,,,,,150,,,,,,,
+War God's Complete Insignia,,Insignia,1000,,5,,,,,,300,,,2 extra Garvan fragments per rewarded clear while equipped or in storage; does not stack,,,,
+Fallen One's Transcendent Rhod Compass,,Rhod,3000,,10,,,,,,800,,,,,,,
+The Watcher's Transcendent Werewolf Paw,,Artifact,2000,,,,,,5,,500,,,"Increases Att Spd by 22% when used, 30s duration, 120s cooldown",,,,
+The Watcher's Transcendent Succubus Fang,,Artifact,2000,,,,,,5,,500,,,"Restores 15% of your Att as HP, 20s duration, 180s cooldown",,,,
+The Watcher's Transcendent War Goddess Statue,,Artifact,2000,,,,,,5,,500,,,"Add Dmg +1000, 20s duration, 70s cooldown",,,,
+The Watcher's Transcendent Mysterious Cat Statue,,Artifact,2000,,,,,,5,,500,,,"Restores 320sp, 70s cooldown",,,,

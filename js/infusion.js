@@ -7,11 +7,11 @@
 
 // A piece holds ONE infusion line. Which scored stats a slot CAN roll, and the allowed amounts
 // (game data, SPEC §14). Weapons + accessories share the same option set; armor is distinct;
-// rhod/artifact cannot be infused.
+// The special slots are outside this checklist's standard Power Infusion rules.
 export const INFUSION_STAT_LABEL = { bal: "Bal", crit: "Crit", critRes: "Crit Res", attSpd: "Att Spd", def: "Def" };
 
 const ARMOR_SLOTS = new Set(["helm", "chest", "pant", "hand", "feet"]);
-const NON_INFUSABLE = new Set(["rhod", "artifact"]);
+const NON_INFUSABLE = new Set(["rhod", "artifact", "insignia"]);
 
 // The infusion "kind" of a slot: "weapon" | "armor" | "accessory" | null (can't be infused).
 export function infusionKind(slotId) {

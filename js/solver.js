@@ -25,11 +25,12 @@ import { statDelta, itemFamily, itemSystem, tuningKey, moveVetoed } from "./util
 import { setBonusDelta, setBonusTotals, ringSetDelta, ringSetStats } from "./setbonuses.js";
 import { enchantCost, enhanceStepCost, reEnhanceCost } from "./cost.js";
 import {
-  ACCESSORY_SLOT_IDS, ENHANCEABLE_SLOT_IDS, SPECIAL_SLOT_IDS, COMPLETE_VARIANT_RE,
+  ACCESSORY_SLOT_IDS, ENHANCEABLE_SLOT_IDS, SPECIAL_SLOT_IDS, COMPLETE_VARIANT_RE, TRANSCENDENT_VARIANT_RE,
   TIER_SLOT_IDS, RING_SLOT_IDS, EXTRACTION_RUNE_NAME, tuneStatCanon, TUNING_STAT_TO_KEY,
 } from "./config.js";
 
 const AFFIXES = ["prefix", "suffix"];
+const advancementOnly = (name) => COMPLETE_VARIANT_RE.test(name) || TRANSCENDENT_VARIANT_RE.test(name);
 
 // A tier slot's CURRENT scored stat line for diffing against the NEXT tier: its
 // untuned base item stats PLUS the per-stat tuned amounts the player has applied,
@@ -218,15 +219,18 @@ export function buildTierChain(recipes, items) {
   for (const [name, recipe] of Object.entries(recipes)) {
     const out = itemByName[name];
     const slot = out?.slotIds?.[0];
-    if (!slot || !TIER_SLOT_IDS.includes(slot)) continue; // recipe output isn't tiered gear
+    const transcendent = (slot === "artifact" || slot === "rhod") && TRANSCENDENT_VARIANT_RE.test(name);
+    if (!slot || (!transcendent && !TIER_SLOT_IDS.includes(slot))) continue;
     let prevName = null, prevQty = 0;
     for (const { material, qty } of recipe.materials) {
       const mi = itemByName[material];
-      if (mi && mi.slotIds.includes(slot)) { prevName = material; prevQty = qty; break; }
+      if (!mi?.slotIds.includes(slot)) continue;
+      if (transcendent && (!COMPLETE_VARIANT_RE.test(material) || itemFamily(material) !== itemFamily(name) || qty !== 1)) continue;
+      prevName = material; prevQty = qty; break;
     }
     if (prevName) {
       const wipe = itemSystem(prevName) !== itemSystem(name); // orna→uaithne, uaithne→eriu
-      nextOf.set(prevName, { name, item: out, slot, wipe, prevName, prevQty });
+      nextOf.set(prevName, { name, item: out, slot, wipe, prevName, prevQty, ...(transcendent ? { transcendent: true } : {}) });
     }
   }
   return nextOf;
@@ -375,6 +379,33 @@ function netBuy(ctx, name, qty, fullGold, seed = null, baseOwned = null) {
   return { gold, credit: Math.max(0, fullGold - gold), used: Object.keys(used).length ? used : null };
 }
 
+// An equipped Complete piece has no market price. Price the other materials
+// against one stock pool, as for the advancement's recipe detail.
+function transcendentMove(state, link, ctx) {
+  const recipe = ctx.recipes[link.name];
+  const stock = { ...ctx.inventory }, used = {};
+  let goldCost = recipe.fee || 0;
+  let gross = goldCost, priced = true;
+  for (const { material, qty } of recipe.materials) {
+    if (material === link.prevName) continue;
+    const unit = ctx.cost(material);
+    const full = unit == null ? null : unit * qty;
+    const gold = ctx.netCost ? ctx.netCost(material, qty, stock, used) : full;
+    if (gold == null) return null;
+    if (full == null) priced = false;
+    else gross += full;
+    goldCost += gold;
+  }
+  const statDiff = statDelta(link.item.stats, state.base.stats);
+  return mk(state.slot, "tierStep", {
+    from: state.base.name, to: link.name, steps: 1, statDiff, pointGain: score(statDiff),
+    goldCost, advancementGross: priced ? gross : null, transcendent: true, wipe: false,
+    inventoryCredit: priced ? Math.max(0, gross - goldCost) : 0,
+    inventoryUsed: Object.keys(used).length ? used : null,
+    apply: { kind: "tier", item: link.item, wipe: false },
+  });
+}
+
 // Inventory credit for a list of MATERIAL totals (a tuneStep / enhancement breakdown). `owned`
 // (optional): a shared clone the caller threads through several netting steps of one move (drawn
 // down in place, so stock isn't double-credited across components); omitted → a fresh clone of
@@ -454,11 +485,13 @@ export function slotMoves(state, ctx, { type, maximizePoints = false, bareSwap =
     for (const cand of Object.values(enchants)) {
       if (cand.affix !== affix) continue;
       if (!cand.appliesTo.includes(slot)) continue;
-      if (cand.minLevel && state.base.level < cand.minLevel) continue; // item too low-level for this scroll
+      if (cand.minLevel && state.base.level != null && state.base.level < cand.minLevel) continue;
       if (cand.scroll === curScroll) continue;      // already on → no-op
       if (lockFamily && cand.family !== lockFamily) continue; // off-effect → skip
       const statDiff = statDelta(cand.stats, oldStats);
-      if (!maximizePoints && !improvesAnyStat(statDiff)) continue;
+      const effectUpgrade = slot === "insignia" && affix === "suffix" && cand.effect
+        && (!old || (old.effect && cand.rank < old.rank));
+      if (!maximizePoints && !effectUpgrade && !improvesAnyStat(statDiff)) continue;
       const ec = enchantCost(cand, prices, opts);
       if (!ec) continue;
       // Inventory: only the deterministic single-scroll buy is netted (owning a scroll →
@@ -468,7 +501,7 @@ export function slotMoves(state, ctx, { type, maximizePoints = false, bareSwap =
         ? netBuy(ctx, cand.scroll, 1, ec.gold)
         : { gold: ec.gold, credit: 0, used: null };
       raw.push({
-        cand, statDiff, ec, nb,
+        cand, statDiff, ec, nb, effectUpgrade,
         goldCost: nb.gold - creditBack,
         pointGain: score(cand.stats) - oldScore,
       });
@@ -482,12 +515,13 @@ export function slotMoves(state, ctx, { type, maximizePoints = false, bareSwap =
       o.pointGain >= r.pointGain && o.goldCost <= r.goldCost &&
       (o.pointGain > r.pointGain || o.goldCost < r.goldCost)
     ));
-    for (const { cand, statDiff, ec, nb, goldCost, pointGain } of survivors) {
+    for (const { cand, statDiff, ec, nb, goldCost, pointGain, effectUpgrade } of survivors) {
       moves.push(mk(slot, "enchantSwap", {
         affix, from: curScroll, to: cand.scroll,
         tag: cand.tag, family: cand.family, // family-scoped "better:" hint (SPEC §7.3/§12)
         goldCost,
         pointGain, statDiff,
+        ...(effectUpgrade ? { effectUpgrade: cand.effect } : {}),
         method: ec.method, credited: creditBack > 0 ? creditBack : 0,
         inventoryCredit: nb.credit, inventoryUsed: nb.used,
         apply: { kind: "enchant", affix, scroll: cand.scroll },
@@ -526,7 +560,7 @@ export function slotMoves(state, ctx, { type, maximizePoints = false, bareSwap =
     if (reEnchantOk) for (const item of cands) {
       if (item.name === state.base.name) continue;  // already equipped
       if (isSpecial) {
-        if (COMPLETE_VARIANT_RE.test(item.name)) continue;       // unobtainable
+        if (advancementOnly(item.name)) continue;
         if (itemFamily(item.name) !== fam) continue;             // off-family
       }
       const baseCost = cost(item.name);
@@ -580,7 +614,7 @@ export function slotMoves(state, ctx, { type, maximizePoints = false, bareSwap =
     const enhanceable = ENHANCEABLE_SLOT_IDS.includes(slot);
     const acq = [];
     for (const item of cands) {
-      if (isSpecial && COMPLETE_VARIANT_RE.test(item.name)) continue; // unobtainable
+      if (isSpecial && advancementOnly(item.name)) continue;
       const baseCost = cost(item.name);
       if (baseCost == null) continue;                                 // neither buyable nor craftable
       // Ring set-bonus (SPEC §13.1): acquiring a ring can form a matched pair with the other ring.
@@ -611,6 +645,12 @@ export function slotMoves(state, ctx, { type, maximizePoints = false, bareSwap =
     }
   }
 
+  const nextTier = state.base && ctx.tierChain?.get(state.base.name);
+  if ((!type || type === "tierStep") && nextTier?.transcendent) {
+    const move = transcendentMove(state, nextTier, ctx);
+    if (move) moves.push(move);
+  }
+
   // tier steps (weapon/armor: craft UP the chain, SPEC §4)
   // Emit one move per reachable TARGET tier (cumulative cost+gain from the current base),
   // not just the immediate next tier. An intermediate tier can be a low-value PREREQUISITE
@@ -619,7 +659,7 @@ export function slotMoves(state, ctx, { type, maximizePoints = false, bareSwap =
   // and the greedy solver skip it and never reach the good tiers; a move straight to the
   // deeper target prices the whole path so the climb is judged as one decision.
   if ((!type || type === "tierStep") && TIER_SLOT_IDS.includes(slot) && state.base && ctx.tierChain && ctx.craftCost) {
-    const first = ctx.tierChain.get(state.base.name);
+    const first = nextTier;
     if (first) {
       // Tuning headroom of the CURRENT base, a tier target that raises a stat's cap
       // ENABLES more tuning of it (a higher system unlocks bigger ATT Surplus / Destruction
@@ -1485,8 +1525,10 @@ export function solveMaxPoints(loadout, ctx) {
   const options = {};
   for (const [slot, state] of Object.entries(initial)) {
     const armor = TIER_SLOT_IDS.includes(slot);
-    const type = armor ? "tierStep" : "baseSwap";
-    const bases = slotMoves(state, local, { type, maximizePoints: true, bareSwap: true });
+    const moveOptions = { maximizePoints: true, bareSwap: true };
+    const bases = slotMoves(state, local, { ...moveOptions, type: armor ? "tierStep" : "baseSwap" });
+    if (ctx.tierChain?.get(state.base?.name)?.transcendent)
+      bases.push(...slotMoves(state, local, { ...moveOptions, type: "tierStep" }));
     const byGroup = new Map(), tuningMemo = new Map();
     for (const base of [null, ...bases]) {
       const option = finishForPoints(state, base, local, tuningMemo);
@@ -1512,7 +1554,7 @@ export function solveMaxPoints(loadout, ctx) {
     const moves = option.moves.map((move) => ({ ...move }));
     const baseMove = moves.find((move) => move.type === "tierStep" || move.type === "baseSwap");
     if (baseMove?.type === "baseSwap") baseMove.exactBase = true;
-    if (baseMove?.type === "tierStep") {
+    if (baseMove?.type === "tierStep" && TIER_SLOT_IDS.includes(slot)) {
       const system = itemSystem(option.base.name);
       baseMove.setDelta = setBonusDelta(ctx.setBonuses, composition, slot, system);
       composition[slot] = system;

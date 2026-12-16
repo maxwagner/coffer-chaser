@@ -119,6 +119,7 @@ export const TAG_TO_SLOT_IDS = Object.freeze({
   "Gloves & Boots": ["hand", "feet"],
   Accessory: ["earrings", "belt", "brooch", "necklace", "ring1", "ring2", "artifact", "rhod"],
   Artifact: ["artifact"],
+  Insignia: ["insignia"],
   Belt: ["belt"],
   "Belt & Rings": ["belt", "ring1", "ring2"],
   Rings: ["ring1", "ring2"],
@@ -133,7 +134,7 @@ export const TAG_TO_SLOT_IDS = Object.freeze({
 // Crafting tab (recipe per craftable item, now incl. advancement tier chains)
 // One unified tab: ordinary craftables AND the weapon/armor tier-chain recipes
 // (SPEC §4) live here, since both are "just crafting". Layout: Item | Gold(flat
-// fee) | [Item N, #]×8, each material is a name + qty ("#") pair (no per-line "$"
+// fee) | numbered Item and # pairs, with no fixed ingredient limit (no per-line "$"
 // total or "Craft/MP Price" snapshot columns; the app recomputes craft cost live
 // from the price feed). We keep only the material name + qty; the flat fee comes
 // from "Gold" (blank ⇒ 0). The recursive craftCost rolls up tier chains because a
@@ -151,7 +152,6 @@ export const CRAFTING_COLUMNS = Object.freeze({
   name: "Item",
   fee: "Gold",           // flat crafting fee (blank → 0, but see the free-issue note above)
 });
-export const CRAFTING_MAX_MATERIALS = 8; // "Item 1..8" each followed by "#"
 
 // Gear tab (full candidate stat lines per slot)
 // Slot labels map through SLOT_NAME_TO_ID. A single Slot cell may list more than
@@ -366,24 +366,21 @@ export const RING_SLOT_IDS = Object.freeze(["ring1", "ring2"]);
 // data; slots whose chain data is absent simply emit none.
 export const TIER_SLOT_IDS = Object.freeze(["weapon", "helm", "chest", "pant", "hand", "feet"]);
 
-// Special slots (SPEC §3): artifact + rhod. They take enchants (enchantSwap) AND
+// Special slots (SPEC §3): artifact, Rhod Compass, and Insignia. They take enchants and
 // allow priced base swaps, but with their own rules (SPEC §6 specialBaseSwap): swaps
 // stay WITHIN the equipped item's family (a cat statue upgrades to a better cat
-// statue, never a werewolf paw), and the unobtainable "Complete <name>" variant is
-// excluded. Cost is the normal min(market, craft) like accessory baseSwap; these
-// items ARE in the price feed (only the Complete tier is unlisted). They live in
-// their own SPECIAL_SLOT_IDS (not ACCESSORY_SLOT_IDS) only to route through the
-// family-restricted specialBaseSwap instead of the plain accessory baseSwap.
-export const SPECIAL_SLOT_IDS = Object.freeze(["artifact", "rhod"]);
+// statue, never a werewolf paw). Complete and Transcendent variants are excluded
+// from base swaps. Transcendent recipes advance an equipped Complete piece.
+export const SPECIAL_SLOT_IDS = Object.freeze(["artifact", "rhod", "insignia"]);
 
-// "Complete <name>" artifact/rhod variants are time-gated behind high-level content
-// and never listed → excluded from specialBaseSwap candidates (also unpriceable).
+// Special bases that come from progression instead of a base purchase.
 export const COMPLETE_VARIANT_RE = /\bcomplete\b/i;
+export const TRANSCENDENT_VARIANT_RE = /\btranscendent\b/i;
 
 // Tier adjectives stripped (along with the leading possessive owner phrase, e.g.
 // "Usurper's", "Fallen One's", "The Watcher's") to derive an item's family:
 // the shared core name that groups same-effect variants. See itemFamily() in utils.js.
-export const FAMILY_TIER_WORDS = Object.freeze(["rusty", "shiny", "glowing", "complete", "greater"]);
+export const FAMILY_TIER_WORDS = Object.freeze(["rusty", "shiny", "glowing", "shining", "complete", "greater", "transcendent"]);
 
 // Accessory enhancement tables (SPEC §6 enhanceStep)
 // Snapshot-only for now: this tab is hand-maintained and has no published gid, so
@@ -584,6 +581,7 @@ export const LOADOUT = Object.freeze({
   ring2:    { ...EMPTY_SLOT },
   artifact: { ...EMPTY_SLOT },
   rhod:     { ...EMPTY_SLOT },
+  insignia: { ...EMPTY_SLOT },
 });
 
 // localStorage key for the user's edited loadout (per-slot override of LOADOUT).
@@ -791,6 +789,7 @@ const BASE_GEAR_LOADOUT = Object.freeze({
   brooch:   { prefix: null, suffix: null, base: null },
   artifact: { prefix: null, suffix: null, base: null },
   rhod:     { prefix: null, suffix: null, base: null },
+  insignia: { prefix: null, suffix: null, base: null },
 });
 
 // `blurb` (optional) drives the post-apply explainer modal (same chrome as the
@@ -818,5 +817,5 @@ export const SLOT_NAME_TO_ID = Object.freeze({
   Weapon: "weapon",
   Belt: "belt", "Ring 1": "ring1", "Ring 2": "ring2", Brooch: "brooch",
   Earrings: "earrings", Necklace: "necklace", Totem: "totem",
-  Artifact: "artifact", Rhod: "rhod",
+  Artifact: "artifact", Rhod: "rhod", Insignia: "insignia",
 });

@@ -9,7 +9,7 @@
 // tier as a material, so the recursive craftCost rolls up the whole chain.
 
 import {
-  CRAFTING_CSV_URL, CRAFTING_CSV_FALLBACK, CRAFTING_COLUMNS, CRAFTING_MAX_MATERIALS,
+  CRAFTING_CSV_URL, CRAFTING_CSV_FALLBACK, CRAFTING_COLUMNS,
 } from "./config.js";
 import { fetchSheetRows, headerIndex, toInt } from "./sheet.js";
 
@@ -18,13 +18,9 @@ export function rowsToRecipes(rows) {
   const header = rows[0].map((h) => h.trim());
   const idx = headerIndex(rows[0], CRAFTING_COLUMNS);
 
-  // Locate each "Item N" block (name + following "#" qty) by header position.
-  const blocks = [];
-  for (let n = 1; n <= CRAFTING_MAX_MATERIALS; n++) {
-    const c = header.indexOf(`Item ${n}`);
-    if (c === -1) continue;
-    blocks.push({ name: c, qty: c + 1 }); // name, "#"
-  }
+  // Read every numbered ingredient that has a matching quantity column.
+  const blocks = header.flatMap((label, index) =>
+    /^Item [1-9]\d*$/.test(label) && header[index + 1] === "#" ? [index] : []);
 
   const recipes = {};
   for (let r = 1; r < rows.length; r++) {
@@ -32,10 +28,10 @@ export function rowsToRecipes(rows) {
     const name = (row[idx.name] || "").trim();
     if (!name) continue;
     const materials = [];
-    for (const b of blocks) {
-      const mat = (row[b.name] || "").trim();
+    for (const column of blocks) {
+      const mat = (row[column] || "").trim();
       if (!mat) continue;
-      materials.push({ material: mat, qty: toInt(row[b.qty]) ?? 1 });
+      materials.push({ material: mat, qty: toInt(row[column + 1]) ?? 1 });
     }
     const fee = toInt(row[idx.fee]);
     // A row with NO materials is a recipe only when its Gold cell is explicitly filled.

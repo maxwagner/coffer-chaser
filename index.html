@@ -1546,7 +1546,7 @@
     // currentStats (thCurrent aliases it, same delete+assign as resetStats), heal its
     // tuning, persist both working keys, re-baseline, and re-derive everything.
     function loadWorkingState(snap) {
-      loadout = healTuning(structuredClone(snap.loadout), tuning);
+      loadout = healTuning({ ...structuredClone(LOADOUT), ...structuredClone(snap.loadout) }, tuning);
       persistLoadout();
       for (const k of Object.keys(currentStats)) delete currentStats[k];
       Object.assign(currentStats, structuredClone(snap.stats));
@@ -2975,7 +2975,7 @@
     // (ranked last via Infinity gold/point when pointGain ≤ 0). SPEC §12.
     // `let` (not const): marking an item free re-prices craftCost, which feeds tierStep
     // move costs, so the move lists are regenerated on toggle (see applyFreeItems).
-    const shownInPoints = (m) => m.pointGain > 0 || m.type === "tierStep";
+    const shownInPoints = (m) => m.pointGain > 0 || m.type === "tierStep" || Boolean(m.effectUpgrade);
     let moves = generateMoves(loadout, moveCtx);
     let rankedMoves = moves.filter(shownInPoints);
 
@@ -3270,6 +3270,7 @@
       }
       if (m.type === "tierStep") {
         const it = itemByName[m.to], cr = craftCost(it.name);
+        const stepCraft = m.transcendent ? m.advancementGross : cr == null ? null : cr - m.ownCredit;
         return `<div class="detail">
           <h4>Advance ${m.steps} tier${m.steps > 1 ? "s" : ""}${m.wipe ? (m.wipePreserved ? ` · <span class="muted">crosses a system jump (enchants kept via extraction rune)</span>` : ` · <span class="muted">crosses a system jump (enchants wiped → re-enchanted)</span>`) : ` · <span class="muted">enchants preserved</span>`}</h4>
           <div class="statline">${m.from} → ${it.name} · ${statLine(it.stats)}</div>
@@ -3277,7 +3278,7 @@
           ${m.setDelta && Object.keys(m.setDelta).length ? `<h4 style="margin-top:10px">Set bonus change <span class="muted">(included above)</span></h4><div class="statline">${diffLine(m.setDelta)}</div>` : ""}
           <h4 style="margin-top:10px">Math</h4><div class="grid">
             <div class="k">Point gain</div><div class="v">+${fmt(m.pointGain)}</div>
-            <div class="k">Craft cost</div><div class="v gold">${fmt(cr == null ? null : cr - m.ownCredit)} <span class="muted">(this step, your ${esc(m.from)} counted as owned)</span></div>
+            <div class="k">Craft cost</div><div class="v gold">${fmt(stepCraft)} <span class="muted">(this step, your ${esc(m.from)} counted as owned)</span></div>
             ${m.tunePrereqGold ? `<div class="k">Max base tuning</div><div class="v gold">+ ${fmt(m.tunePrereqGold)} <span class="muted">(required gate: the piece must be fully base-tuned before the jump, then that tuning is wiped. Pure sunk gold, it buys no lasting stat. The stat change above is measured against your current tuning.)${m.tunePrereqOk === false ? " ⚠ some tuning materials unpriced. Cost understated" : ""}</span></div>` : ""}
             ${m.reEnchant ? `<div class="k">Re-enchant</div><div class="v gold">+ ${fmt(m.reEnchant)} <span class="muted">(enchants wiped on the jump, base-stat tuning is wiped too, only Destruction carries)</span></div>` : ""}
             ${m.extraction ? `<div class="k">Extraction rune</div><div class="v gold">+ ${fmt(m.extraction)} <span class="muted">(carries your enchants across, cheaper than re-enchanting)</span></div>` : ""}
@@ -3488,7 +3489,7 @@
     const helpsCell = (m) => Object.keys(STAT_LABEL)
       .filter((s) => (m.statDiff?.[s] || 0) !== 0)
       .map((s) => { const v = m.statDiff[s]; return `<span class="${v > 0 ? "pos" : "neg"}">${STAT_LABEL[s]} ${sfmt(v)}</span>`; })
-      .join(", ") || "—";
+      .join(", ") || (m.effectUpgrade ? escTxt(m.effectUpgrade) : "—");
 
     // Hard floors for the greedy solver (SPEC §7.2, issue 6/7): every stat protected at a minimum so
     // a bundle never silently regresses a stat you care about.
@@ -6139,7 +6140,7 @@
     // Always shows the equipped loadout + current scored totals. On the Threshold tab it
     // also shows the PROJECTED totals after the current bundle (its `gained` map).
     const SIDEBAR_SLOT_ORDER = ["weapon", "helm", "chest", "pant", "hand", "feet",
-      "necklace", "totem", "brooch", "ring1", "ring2", "belt", "earrings", "artifact", "rhod"];
+      "necklace", "totem", "brooch", "ring1", "ring2", "belt", "earrings", "artifact", "rhod", "insignia"];
     const shortScroll = (s) => (s ? s.replace(/\s*Enchant Scroll\s*$/i, "") : null);
 
     // Which slot (if any) is currently open for inline editing in the sidebar.
