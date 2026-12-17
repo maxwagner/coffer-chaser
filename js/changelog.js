@@ -3,6 +3,20 @@
 // (index.html `renderChangelog`). Write entries in plain player language, not commit-speak.
 export const CHANGELOG = [
   {
+    version: "0.7",
+    date: "2026-12-16",
+    notes: "Morphessa and Garvan, new gear, and improved ranking-point recommendations",
+    changes: [
+      "Added Morphessa and its drops, plus Garvan in Space Time. Added Eriu Boots and their tuning, the Legendary Eriu Weapon, and the Yoke of Domination ring.",
+      "Added the War God's Insignia slot and upgrade path, plus Transcendent upgrades for Rhod Compasses and artifacts. The Legendary Eriu Weapon recipe now counts all 12 ingredients.",
+      "Target's Maximize Ranking Points picks the highest-scoring finished gear setup and uses gold to break ties. The results start with the gear groups that give the most points, with each group's steps kept together.",
+      "Upgrade recipes show full batch quantities and count owned materials throughout nested recipes. You can see totals for shared ingredients and craft intermediate materials directly into inventory.",
+      "Items now shows a price-history chart. The cost estimate uses the median of the five most recent recorded prices, and the DATA badge flags stale prices.",
+      "Raid pickers sort by how hard a raid is to enter. Circuit arrows stay in place as the boss name changes.",
+      "Spreadsheet edits and price-log updates can publish automatically. Push to Site queues an immediate refresh and gives you a link to track it.",
+    ],
+  },
+  {
     version: "0.6",
     date: "2026-08-07",
     notes: "Drop tracker improvements; smarter target tab picker",
